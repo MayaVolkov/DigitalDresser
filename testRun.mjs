@@ -42,8 +42,10 @@ const fakeGym = process.env.FAKE_GYM_JSON ? JSON.parse(process.env.FAKE_GYM_JSON
 // ---------- Test plumbing (no need to edit) ----------
 
 const [mode, size = "medium"] = process.argv[2] === "fake" ? ["fake", process.argv[3]] : ["live", process.argv[2]];
-const OFFSET = "-07:00";  // the made-up day's time zone (Mountain Standard Time)
-const at = (date, h) => `${date}T${String(h).padStart(2, "0")}:00:00${OFFSET}`;
+// The made-up day happens in Denver's time zone (-06:00 in summer, -07:00 in winter).
+const offsetOn = date => new Intl.DateTimeFormat("en-US", { timeZone: "America/Denver", timeZoneName: "longOffset" })
+  .formatToParts(new Date(`${date}T12:00:00Z`)).find(p => p.type === "timeZoneName").value.replace("GMT", "") || "+00:00";
+const at = (date, h) => `${date}T${String(h).padStart(2, "0")}:00:00${offsetOn(date)}`;
 
 // Temperature at hour h: exact `temps` if given (filled in between), otherwise the low/high curve.
 function tempAt(d, h) {

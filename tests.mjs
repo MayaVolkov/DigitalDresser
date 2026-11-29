@@ -105,6 +105,62 @@ const tests = [
     return r.view.headline && r.view.feels.includes("zip-up");
   }],
 
+  // ---------- Feature 3: how the day changes ----------
+  // (2026-10-22 in Denver: sunset is 6:11pm)
+  ["dry, steady day: 'Steady all day, 58–66°'", () => {
+    const r = run({ temps: { 8: 58, 15: 66, 21: 62 } });
+    return r.view.headline === "Steady all day, 58–66°";
+  }],
+  ["steady afternoon says 'the rest of the day'", () => {
+    const r = run({ now: 14, temps: { 14: 64, 21: 60 } });
+    return r.view.headline.startsWith("Steady the rest of the day");
+  }],
+  ["rain at 2pm: 'Rain after 2pm' on top, no footwear note", () => {
+    const r = run({ rain: { from: 14, to: 17, chance: 70 } });
+    return r.view.headline === "Rain after 2pm" && !/ugg|soaked|fabric/i.test(text(r));
+  }],
+  ["rain under 40% doesn't count", () => {
+    const r = run({ rain: { from: 14, to: 17, chance: 30 } });
+    return !/rain/i.test(r.view.headline);
+  }],
+  ["rain at 2pm and wind at 11am: rain on top, wind second", () => {
+    const r = run({ rain: { from: 14, to: 17, chance: 70 }, wind: 12, windFrom: 11, gust: 30 });
+    return r.view.headline === "Rain after 2pm" && r.view.second === "Windy from 11am, gusts to 30 mph";
+  }],
+  ["55° falling to 41° by 6pm: drop shown around sunset", () => {
+    const r = run({ temps: { 8: 55, 14: 55, 18: 41, 21: 38 } });
+    return /^Drops to \d\d° after sunset \(6:1\dpm\)$/.test(r.view.headline);
+  }],
+  ["a cold morning that warms up isn't a 'drop'", () => {
+    const r = run({ temps: { 8: 30, 15: 50, 21: 47 } });
+    return !r.view.changes.some(c => c.kind === "drop");
+  }],
+  ["after sunset: drop measured from now", () => {
+    const r = run({ now: 19, temps: { 19: 50, 21: 38 } });
+    return r.view.headline === "Drops to 38° by 9pm";
+  }],
+  ["raining now: 'Raining now, clearing by 3pm'", () => {
+    return run({ rain: { from: 8, to: 15, chance: 80 } }).view.headline === "Raining now, clearing by 3pm";
+  }],
+  ["raining all day: 'Raining now through the evening'", () => {
+    return run({ rain: { from: 8, to: 24, chance: 80 } }).view.headline === "Raining now through the evening";
+  }],
+  ["snow later: 'Snow starting around 6pm'", () => {
+    return run({ low: 25, high: 32, rain: { from: 18, to: 22, chance: 70 }, snow: true }).view.headline === "Snow starting around 6pm";
+  }],
+  ["priority: snow beats drop beats wind", () => {
+    const r = run({ temps: { 8: 40, 14: 40, 18: 25, 21: 22 }, rain: { from: 19, to: 22, chance: 70 }, snow: true, wind: 18, windFrom: 9 });
+    return r.view.changes.map(c => c.kind).join(",") === "snow,drop,wind"
+      && r.view.headline.startsWith("Snow") && r.view.second.startsWith("Drops");
+  }],
+  ["windy without gust data says 'up to'", () => {
+    return run({ wind: 20, windFrom: 8 }).view.headline === "Windy now, up to 20 mph";
+  }],
+  ["small widget shows the headline but no second line", () => {
+    const r = run({ rain: { from: 14, to: 17, chance: 70 }, wind: 12, windFrom: 11, gust: 30 }, { size: "small" });
+    return r.lines.includes("Rain after 2pm") && !r.lines.some(l => l.includes("Windy"));
+  }],
+
   // ---------- Times of day ----------
   ["after 10pm: current conditions instead of the day", () => {
     const r = run({ now: 22 });

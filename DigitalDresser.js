@@ -43,14 +43,42 @@ const RULES = {
     hint: "a zip-up might help this morning",
   },
 
+  // ---------- How the day changes (the top line) ----------
+  // The most important change gets the top line, in this order: snow, rain, drop, wind.
+  // A second one shows underneath if there's room.
+  PRECIP_CHANCE: 40,        // rain/snow chance (%) at or above this counts
+  DROP_F: 10,               // temperature falling this much counts as a big drop...
+  DROP_BELOW_F: 45,         // ...or falling below this,
+  DROP_BELOW_MIN_F: 5,      //    as long as it falls at least this much
+  AFTER_SUNSET_HOURS: 2,    // the drop is measured this long after sunset
+  WIND_MPH: 15,             // sustained wind at or above this counts as windy...
+  GUST_MPH: 25,             // ...or gusts at or above this
+
   // ---------- Messages ----------
   TEXT: {
+    // how the day changes
+    rainLater:     "Rain after {time}",
+    rainNow:       "Raining now, clearing by {time}",
+    rainAllDay:    "Raining now through the evening",
+    snowLater:     "Snow starting around {time}",
+    snowNow:       "Snowing now, clearing by {time}",
+    snowAllDay:    "Snowing now through the evening",
+    dropSunset:    "Drops to {temp}° after sunset ({sunset})",
+    dropBy:        "Drops to {temp}° by {time}",
+    windLater:     "Windy from {time}, gusts to {gust} mph",
+    windNow:       "Windy now, gusts to {gust} mph",
+    windNoGust:    "Windy from {time}, up to {wind} mph",
+    windNowNoGust: "Windy now, up to {wind} mph",
+    steadyDay:     "Steady all day, {range}",            // {range} is "58–66°", or "58°" if it doesn't move
+    steadyLater:   "Steady the rest of the day, {range}",
+    steadyEvening: "Steady tonight, {range}",            // from 5pm on
+    current:       "{temp}° now · {sky}",           // after END_HOUR
+
+    // how it feels
     warming:       "Feels like {now}° {when}, warming to {peak}° by {time}",
     steady:        "Feels like {feels}° {rest}",
     range:         "Feels like {low}–{high}°",
-    current:       "{temp}° now · {sky}",           // after END_HOUR
     feelsNow:      "Feels like {feels}°",
-    rainWindow:    "Rain from {start} to {end}",
     workout:       "Workout this morning · feels like {feels}° at {time}",
     whenMorning:   "this morning",
     whenLater:     "now",
@@ -159,12 +187,17 @@ async function getHourlyForecast({ lat, lon }) {
 }
 
 // Hour-by-hour values from the NWS grid data that the hourly forecast leaves out:
-// cloud cover (%) as { "<hour start in ms>": value }. Returns {} if it can't be fetched.
+// cloud cover (%) and wind gusts (mph), each as { "<hour start in ms>": value }.
+// Returns {} if it can't be fetched.
 async function getGridHourly(gridUrl) {
   const out = {};
   try {
     const json = await getJSON(gridUrl);
     out.skyCover = hourlyValues(json.properties.skyCover);
+    const gust = json.properties.windGust || {};
+    const toMph = /km_h/.test(gust.uom || "") ? 0.621371 : 1;
+    out.gustMph = {};
+    for (const [ms, v] of Object.entries(hourlyValues(gust))) if (v != null) out.gustMph[ms] = Math.round(v * toMph);
   } catch (e) {
     console.log(`Grid data unavailable (${e.message}), using forecast wording`);
   }
@@ -243,6 +276,7 @@ function cloudFromText(text) {
 // One row per forecast hour.
 function toRows(periods, grid = {}) {
   const sky = grid.skyCover || {};
+  const gusts = grid.gustMph || {};
   return periods.map(p => {
     const ms = Date.parse(p.startTime);
     const temp = toF(p.temperature, p.temperatureUnit);
@@ -256,10 +290,12 @@ function toRows(periods, grid = {}) {
       // so the date and hour can be read straight out of the string.
       date: p.startTime.slice(0, 10),
       hour: parseInt(p.startTime.slice(11, 13), 10),
+      utcOffsetMin: offsetMinutes(p.startTime),
       temp,
       feels: feelsLike(temp, wind, rh) - RULES.COLD_BIAS_F - overcastCooling,
       pop: (p.probabilityOfPrecipitation && p.probabilityOfPrecipitation.value) || 0,
       wind,
+      gust: gusts[ms] != null ? gusts[ms] : null,
       sky: p.shortForecast || "",
       cloud,
       isDaytime: p.isDaytime,
@@ -269,7 +305,7 @@ function toRows(periods, grid = {}) {
 
 // Today, from the current hour until END_HOUR.
 // If it's already past END_HOUR, `rows` is empty and `now` is the current hour.
-function summarizeToday(allRows) {
+function summarizeToday(allRows, { lat, lon } = {}) {
   const nowMs = Date.now();
   const upcoming = allRows.filter(r => r.ms + 3600 * 1000 > nowMs);
   const now = upcoming[0] || allRows[allRows.length - 1];
@@ -296,8 +332,30 @@ function summarizeToday(allRows) {
     snow: has(/snow|sleet|flurr|ice|wintry/),
     storms: has(/thunder|t-storm/),
     cloudCover: Math.round(daylight.reduce((s, r) => s + r.cloud, 0) / daylight.length),
-    rainWindow: findRainWindow(rows),
+    sunsetMs: lat != null && lon != null ? sunsetMs(now.date, lat, lon) : null,
   };
+}
+
+// "2026-10-19T13:00:00-06:00" -> -360
+function offsetMinutes(isoTime) {
+  const m = isoTime.match(/([+-])(\d\d):(\d\d)$/);
+  return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0;
+}
+
+// Sunset (ms) for a date ("2026-11-28") and place, from the standard sunrise equation.
+// Accurate to about a minute. null near the poles when the sun doesn't set.
+function sunsetMs(date, lat, lon) {
+  const rad = Math.PI / 180;
+  const n = Math.round((Date.parse(date + "T12:00:00Z") - Date.UTC(2000, 0, 1, 12)) / 86400000);
+  const J = n - lon / 360;
+  const M = (357.5291 + 0.98560028 * J) % 360;
+  const C = 1.9148 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 0.0003 * Math.sin(3 * M * rad);
+  const L = (M + C + 180 + 102.9372) % 360;
+  const transit = J + 0.0053 * Math.sin(M * rad) - 0.0069 * Math.sin(2 * L * rad);
+  const dec = Math.asin(Math.sin(L * rad) * Math.sin(23.44 * rad));
+  const cosW = (Math.sin(-0.833 * rad) - Math.sin(lat * rad) * Math.sin(dec)) / (Math.cos(lat * rad) * Math.cos(dec));
+  if (cosW < -1 || cosW > 1) return null;
+  return Date.UTC(2000, 0, 1, 12) + (transit + Math.acos(cosW) / rad / 360) * 86400000;
 }
 
 // "2pm", "noon", "midnight"
@@ -307,22 +365,117 @@ function formatHour(h) {
   return `${h % 12}${h < 12 ? "am" : "pm"}`;
 }
 
+// A moment in the forecast's own time zone: "4:37pm", or "2pm" on the hour.
+function clockText(ms, utcOffsetMin) {
+  const d = new Date(ms + utcOffsetMin * 60 * 1000);   // shift, then read as UTC
+  const h = d.getUTCHours(), m = d.getUTCMinutes();
+  if (m === 0) return formatHour(h);
+  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
+}
+
 // Fill {words} in a message: fill("Feels like {feels}°", { feels: 48 }) -> "Feels like 48°"
 function fill(template, values) {
   return template.replace(/\{(\w+)\}/g, (_, k) => values[k] != null ? values[k] : "");
 }
 
-// First stretch of 3+ hours in a row where rain is over 50% likely, or null.
-function findRainWindow(rows) {
-  let run = [];
-  for (const r of rows) {
-    if (r.pop > 50 && (run.length === 0 || r.hour === run[run.length - 1].hour + 1)) run.push(r);
-    else if (run.length >= 3) break;
-    else run = r.pop > 50 ? [r] : [];
+// ---------- How the day changes ----------
+//
+// Returns the notable changes from now until END_HOUR, most important first:
+//   [{ kind: "rain", text: "Rain after 2pm" }, { kind: "drop", text: "Drops to 38° after sunset (4:37pm)" }]
+// The first row is the current hour, so a change "this hour" reads as "now".
+// eveningEventMs: if you have plans tonight, measure the drop at that time instead.
+
+const PRIORITY = ["snow", "rain", "drop", "wind"];
+
+function dayChanges(today, { eveningEventMs = null } = {}) {
+  const T = RULES.TEXT;
+  const rows = today.rows;
+  if (!rows.length) return [];
+  const changes = [];
+  const isSnow = r => /snow|sleet|flurr|ice|wintry/i.test(r.sky);
+  const wet = r => r.pop >= RULES.PRECIP_CHANCE;
+
+  // Rain and snow
+  for (const kind of ["snow", "rain"]) {
+    const i = rows.findIndex(r => wet(r) && (kind === "snow") === isSnow(r));
+    if (i < 0) continue;
+    if (i === 0) {
+      const clears = rows.find(r => !wet(r));
+      const text = clears
+        ? fill(kind === "snow" ? T.snowNow : T.rainNow, { time: formatHour(clears.hour) })
+        : (kind === "snow" ? T.snowAllDay : T.rainAllDay);
+      changes.push({ kind, hour: rows[0].hour, text });
+    } else {
+      changes.push({ kind, hour: rows[i].hour, text: fill(kind === "snow" ? T.snowLater : T.rainLater, { time: formatHour(rows[i].hour) }) });
+    }
   }
-  if (run.length < 3) return null;
-  const start = run[0].hour, end = run[run.length - 1].hour + 1;
-  return { start, end, startText: formatHour(start), endText: formatHour(end) };
+
+  // Big temperature drop, measured around sunset (or at tonight's plans)
+  const drop = findDrop(today, eveningEventMs);
+  if (drop) changes.push(drop);
+
+  // Wind
+  const windy = r => r.wind >= RULES.WIND_MPH || (r.gust != null && r.gust >= RULES.GUST_MPH);
+  const w = rows.findIndex(windy);
+  if (w >= 0) {
+    const later = rows.slice(w);
+    const gust = Math.max(...later.map(r => r.gust || 0));
+    const wind = Math.max(...later.map(r => r.wind));
+    const values = { time: formatHour(rows[w].hour), gust, wind };
+    const text = gust > wind
+      ? fill(w === 0 ? T.windNow : T.windLater, values)
+      : fill(w === 0 ? T.windNowNoGust : T.windNoGust, values);
+    changes.push({ kind: "wind", hour: rows[w].hour, text });
+  }
+
+  return changes.sort((a, b) => PRIORITY.indexOf(a.kind) - PRIORITY.indexOf(b.kind));
+}
+
+// Compares the warmest temperature before sunset with the temperature
+// AFTER_SUNSET_HOURS after it (or at the start of tonight's plans).
+// After sunset, compares now with the coldest hour left today.
+function findDrop(today, eveningEventMs) {
+  const T = RULES.TEXT;
+  const rows = today.rows;
+  const offset = rows[0].utcOffsetMin;
+  const sunset = today.sunsetMs;
+  const hourOf = ms => rows.slice().reverse().find(r => r.ms <= ms);   // the row covering that moment
+
+  let from, to, text;
+  if (sunset && Date.now() < sunset) {
+    const before = rows.filter(r => r.ms < sunset);
+    from = Math.max(...before.map(r => r.temp));
+    const target = eveningEventMs && eveningEventMs > sunset ? eveningEventMs : sunset + RULES.AFTER_SUNSET_HOURS * 3600 * 1000;
+    const row = hourOf(target) || rows[rows.length - 1];
+    if (row.ms < sunset) return null;   // END_HOUR comes before sunset
+    to = row.temp;
+    text = eveningEventMs && eveningEventMs > sunset
+      ? fill(T.dropBy, { temp: Math.round(to), time: clockText(eveningEventMs, offset) })
+      : fill(T.dropSunset, { temp: Math.round(to), sunset: clockText(sunset, offset) });
+    return isBigDrop(from, to) ? { kind: "drop", hour: row.hour, text } : null;
+  }
+  from = rows[0].temp;
+  const coldest = rows.reduce((a, b) => (b.temp < a.temp ? b : a));
+  to = coldest.temp;
+  text = fill(T.dropBy, { temp: Math.round(to), time: formatHour(coldest.hour) });
+  return isBigDrop(from, to) ? { kind: "drop", hour: coldest.hour, text } : null;
+}
+
+function isBigDrop(from, to) {
+  const fall = from - to;
+  return fall >= RULES.DROP_F || (from >= RULES.DROP_BELOW_F && to < RULES.DROP_BELOW_F && fall >= RULES.DROP_BELOW_MIN_F);
+}
+
+// Top line when nothing notable happens.
+function steadyText(today) {
+  const T = RULES.TEXT;
+  const h = today.now.hour;
+  return fill(h < 12 ? T.steadyDay : h < 17 ? T.steadyLater : T.steadyEvening, { range: rangeText(today.low, today.high) });
+}
+
+// "58–66°", or "58°" when both ends are the same
+function rangeText(low, high) {
+  return low === high ? `${low}°` : `${low}–${high}°`;
 }
 
 // ---------- How it feels + a soft hint ----------
@@ -371,22 +524,24 @@ function feelsLine(today, opts) {
 // ---------- What the widget says ----------
 //
 // Everything the widget shows, as plain text:
-//   headline   the top line
+//   headline   the top line: the most important change today
 //   occasion   a line about today's schedule, or null
+//   second     the next most important change, or null
 //   feels      how it feels + a soft hint
 
 function buildView(today, { morningWorkout = false } = {}) {
   const T = RULES.TEXT;
+  const changes = dayChanges(today);
   let headline;
   if (today.afterHours) headline = fill(T.current, { temp: Math.round(today.now.temp), sky: today.now.sky });
-  else if (today.rainWindow) headline = fill(T.rainWindow, { start: today.rainWindow.startText, end: today.rainWindow.endText });
-  else headline = `${today.low}–${today.high}° today`;
+  else if (changes.length) headline = changes[0].text;
+  else headline = steadyText(today);
 
   let occasion = null;
   const nineAM = today.rows.find(r => r.hour === 9);
   if (morningWorkout && nineAM) occasion = fill(T.workout, { feels: Math.round(nineAM.feels), time: "9am" });
 
-  return { headline, occasion, feels: feelsLine(today, { morningWorkout }) };
+  return { headline, occasion, second: changes[1] ? changes[1].text : null, feels: feelsLine(today, { morningWorkout }), changes };
 }
 
 // ---------- Calendar ----------
@@ -504,7 +659,7 @@ function buildWidget(forecast, today, view, family) {
   w.setPadding(12, 14, 12, 14);
 
   const rain = today.pop >= 20 ? `  💧${today.pop}%` : "";
-  const header = `${skyEmoji(today)} ${today.low}°–${today.high}°${rain}`;
+  const header = `${skyEmoji(today)} ${rangeText(today.low, today.high)}${rain}`;
 
   if (family === "small") {
     addText(w, header, Font.mediumSystemFont(11), SOFT, 1);
@@ -530,6 +685,7 @@ function buildWidget(forecast, today, view, family) {
 
   addText(w, view.headline, Font.boldSystemFont(large ? 18 : 15), WHITE, 2);
   if (view.occasion) { w.addSpacer(large ? 6 : 3); addText(w, view.occasion, Font.semiboldSystemFont(large ? 15 : 13), WHITE, 2); }
+  if (view.second) { w.addSpacer(large ? 6 : 2); addText(w, view.second, Font.mediumSystemFont(large ? 15 : 12), WHITE, 1); }
   w.addSpacer(large ? 10 : 3);
   addText(w, view.feels, Font.systemFont(large ? 14 : 12), SOFT, 2);
   w.addSpacer();
@@ -570,7 +726,7 @@ function waitingWidget(message) {
 let widget;
 try {
   const forecast = await loadForecast();
-  const today = summarizeToday(toRows(forecast.periods, forecast.grid));
+  const today = summarizeToday(toRows(forecast.periods, forecast.grid), forecast);
   const morningWorkout = await checkMorningWorkout(today);
   const view = buildView(today, { morningWorkout });
   widget = buildWidget(forecast, today, view, config.widgetFamily || "medium");
