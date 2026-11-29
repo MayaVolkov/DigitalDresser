@@ -3,6 +3,7 @@
 //   node testRun.mjs          real NOAA weather for LIVE_LOCATION
 //   node testRun.mjs fake     the made-up day in FAKE_DAY below
 //   node testRun.mjs demo     the widget's own demo mode (add "workout" for the workout scene)
+// Add "outfit" to any of these to use STYLE: "outfit", e.g.  node testRun.mjs outfit
 //
 // Add "small", "medium", or "large" at the end to pick a widget size,
 // e.g.  node testRun.mjs fake large   or   node testRun.mjs demo workout small
@@ -50,6 +51,7 @@ const words = process.argv.slice(2);
 const mode = words.includes("fake") ? "fake" : words.includes("demo") ? "demo" : "live";
 const size = words.find(w => SIZES.includes(w)) || "medium";
 const scene = words.includes("workout") ? "workout" : "presentation";
+const style = words.includes("outfit") || process.env.FAKE_STYLE === "outfit" ? "outfit" : null;
 // The made-up day happens in Denver's time zone (-06:00 in summer, -07:00 in winter).
 const offsetOn = date => new Intl.DateTimeFormat("en-US", { timeZone: "America/Denver", timeZoneName: "longOffset" })
   .formatToParts(new Date(`${date}T12:00:00Z`)).find(p => p.type === "timeZoneName").value.replace("GMT", "") || "+00:00";
@@ -166,6 +168,7 @@ Object.assign(globalThis, {
 
 // Run the real script, and peek at `today` and `view` on the way through.
 let src = fs.readFileSync(new URL("./DigitalDresser.js", import.meta.url), "utf8");
+if (style) src = src.replace(/STYLE: "\w+"/, `STYLE: "${style}"`);
 if (mode === "demo") src = src.replace(/DEMO_MODE: false/, "DEMO_MODE: true").replace(/DEMO_SCENE: "\w+"/, `DEMO_SCENE: "${scene}"`);
 const hook = "const view = buildView(";
 if (!src.includes(hook)) throw new Error("testRun.mjs can't find buildView() in DigitalDresser.js");

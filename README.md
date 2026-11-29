@@ -49,6 +49,15 @@ Scriptable reads whatever calendars the iPhone's Calendar app shows, so Google c
 
 `RULES.CALENDARS` limits which calendars it reads (all of them by default). Everything on the `GYM_CALENDAR` calendar counts as a workout.
 
+## Two styles
+
+`RULES.STYLE` picks how the bottom of the widget reads:
+
+- `"hints"` (default): the research version above. A weather fact and an optional soft hint, never a full outfit.
+- `"outfit"`: my original rules, which give the exact outfit (top, bottom, shoes, layer, plus tips like "grab a zip up for the morning"), under the same top line and plans line. The rules are in `chooseOutfit()`.
+
+The research found that most people want the final say, so the default is hints. I like being told exactly what to wear, so my phone runs `"outfit"`.
+
 ## Make it yours
 
 Everything is in `RULES` at the top of `DigitalDresser.js`: when rain counts, how big a drop is, the hint for each feels-like range, the keywords for each kind of plan, and the wording of every message. In a message, words in `{curly braces}` get filled in by the widget.

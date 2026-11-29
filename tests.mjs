@@ -12,7 +12,7 @@ const BASE_DAY = { date: "2026-10-22", now: 8, low: 40, high: 60, temps: null, s
 
 // events: a list like [{ title: "Lift", calendar: "Gym", start: 7 }], or "error" for no calendar access.
 // gym: shorthand for one event on the Gym calendar at that hour.
-function run(dayChanges, { gym = null, events = [], size = "medium" } = {}) {
+function run(dayChanges, { gym = null, events = [], size = "medium", style = null } = {}) {
   if (gym === "error") events = "error";
   else if (gym != null) events = [...events, { title: "Session", calendar: "Gym", start: gym, end: gym + 1 }];
   const out = execFileSync("node", ["testRun.mjs", "fake", size, "--json"], {
@@ -21,6 +21,7 @@ function run(dayChanges, { gym = null, events = [], size = "medium" } = {}) {
       ...process.env,
       FAKE_DAY_JSON: JSON.stringify({ ...BASE_DAY, ...dayChanges }),
       FAKE_EVENTS_JSON: JSON.stringify(events),
+      FAKE_STYLE: style || "",
     },
     encoding: "utf8",
   });
@@ -271,6 +272,44 @@ const tests = [
   ["demo workout scene: workout line visible", () => {
     const r = runDemo("workout");
     return /^Workout at 7am · \d+°, warming to \d+° after$/.test(r.view.occasion) && r.view.headline === "Rain after 2pm";
+  }],
+
+  // ---------- STYLE: "outfit" (my original rules) ----------
+  ["style is 'hints' by default", () => {
+    return /STYLE: "hints",/.test(readFileSync(new URL("./DigitalDresser.js", import.meta.url), "utf8"));
+  }],
+  ["outfit: 45-53° gives crewneck/hoodie + sweatpants", () => {
+    const o = run({ low: 45, high: 53 }, { style: "outfit" }).view.outfit;
+    return o.top === "crewneck or hoodie" && o.bottom === "sweatpants";
+  }],
+  ["outfit: 51-53° is a sweat set too (not short sleeve + zip up)", () => {
+    const o = run({ low: 51, high: 53 }, { style: "outfit" }).view.outfit;
+    return o.bottom === "sweatpants";
+  }],
+  ["outfit: freezing day gives a coat", () => {
+    return run({ low: 10, high: 25 }, { style: "outfit" }).view.outfit.outer === "coat";
+  }],
+  ["outfit: keeps the top line and plans line, and shows each piece", () => {
+    const r = run({ low: 40, high: 65, rain: { from: 14, to: 17, chance: 70 } }, { style: "outfit", events: [{ title: "Presentation", start: 14 }] });
+    const o = r.view.outfit;
+    return r.lines.includes("Rain after 2pm") && r.lines.some(l => l.startsWith("Presentation at 2pm"))
+      && text(r).includes(o.top) && text(r).includes(o.shoes) && !text(r).includes(r.view.feels);
+  }],
+  ["outfit: zip-up tip, unless there's a morning workout", () => {
+    const a = run({ low: 40, high: 65 }, { style: "outfit" }).view.outfit.tips.join();
+    const b = run({ now: 6, low: 40, high: 65 }, { style: "outfit", gym: 7 }).view.outfit.tips.join();
+    return a.includes("zip up") && !b.includes("zip up") && b.includes("workout");
+  }],
+  ["outfit: going-out plans tonight on a cold Monday give the jacket tip", () => {
+    const r = run({ date: "2026-10-26", low: 35, high: 48 }, { style: "outfit", events: [{ title: "Dinner", start: 20 }] });
+    return r.view.outfit.tips.join().includes("jacket when you go out");
+  }],
+  ["outfit: no rain heads-up tip (the top line has it)", () => {
+    const r = run({ rain: { from: 14, to: 17, chance: 70 } }, { style: "outfit" });
+    return !/heads up/i.test(text(r)) && r.view.headline === "Rain after 2pm";
+  }],
+  ["outfit: every widget size builds", () => {
+    return ["small", "medium", "large"].every(size => run({ low: 40, high: 65 }, { style: "outfit", size, events: [{ title: "Lift", start: 7 }] }).lines.length > 2);
   }],
 
   // ---------- Times of day ----------

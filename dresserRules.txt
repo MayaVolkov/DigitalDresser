@@ -78,6 +78,16 @@ kind on the list, and the earliest event of that kind. The real title never show
     -> "a zip-up might help this morning"   (not on morning workout days)
 
 
+STYLE: "outfit" (my original rules)
+  Line 4 becomes the exact outfit from chooseOutfit() (rules A-H from before the
+  research) instead of the hint. Changes from the original:
+    - looks at now until 10pm, never switches to tomorrow
+    - rule C covers lows up to 53, so 51-53° is a sweat set
+    - no rain heads-up tip (the top line says it)
+    - the going-out jacket tip counts going-out plans tonight, as well as Thu-Sat
+    - "morning workout" means a workout on the calendar before noon
+
+
 FUTURE WORK (not built, or switched off)
   Cloud cover: CLOUD_ADJUSTMENTS = false. When true, cloudy daytime hours feel up
   to 5° colder and the background fades to gray.

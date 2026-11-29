@@ -17,6 +17,12 @@
 
 const RULES = {
 
+  // ---------- Style ----------
+  // "hints"   the research version: weather facts with a soft hint, never a full outfit
+  // "outfit"  my original rules: the exact outfit (see chooseOutfit below), under the
+  //           same top line and plans line
+  STYLE: "hints",
+
   // ---------- Which hours count ----------
   END_HOUR: 22,       // look from now until this hour (22 = 10pm); after it, show current conditions
 
@@ -603,7 +609,207 @@ function buildView(today, plans = []) {
   else if (changes.length) headline = changes[0].text;
   else headline = steadyText(today);
 
-  return { headline, occasion, second: changes[1] ? changes[1].text : null, feels: feelsLine(today, { morningWorkout }), changes, morningWorkout };
+  const view = { headline, occasion, second: changes[1] ? changes[1].text : null, feels: feelsLine(today, { morningWorkout }), changes, morningWorkout };
+  if (RULES.STYLE === "outfit") {
+    const goingOutTonight = upcoming.some(p => p.kind === "going out" && !p.allDay && localHour(p.startMs, offset) >= RULES.EVENING_FROM_HOUR);
+    view.outfit = chooseOutfit(outfitDay(today, { morningWorkout, goingOutTonight }));
+  }
+  return view;
+}
+
+// ---------- MY OUTFIT RULES (STYLE: "outfit") ----------
+//
+// My original rules from before the research, with three changes:
+//   - they look at now until END_HOUR, and never switch to tomorrow
+//   - rule C covers lows up to 53, so a 51-53° day is a sweat set
+//   - rain, workouts, and going out also come from the top line and your calendar
+//
+// What `day` contains (temperatures in °F; "feels" includes wind chill / heat index):
+//   day.high / day.low            warmest / coldest temp
+//   day.feelsHigh / day.feelsLow  warmest / coldest feels-like
+//   day.pop         highest chance of rain/snow, 0-100
+//   day.wind        strongest wind, mph
+//   day.snow        true if snow/sleet/ice is mentioned
+//   day.cloudy      true if cloud cover is 60%+       day.overcast  true if 70%+
+//   day.sunny       true if at least a third of daylight hours are 30% cloud or less
+//   day.rows        hour by hour: [{ hour: 7, temp, feels, pop, wind, sky, cloud }, ...]
+//   day.evening     the same, for 8pm to midnight
+//   day.weekday     "Monday", "Tuesday", ...
+//   day.gymMorning  true if there's a workout before noon on your calendar
+//   day.goingOut    true if there are going-out plans tonight, or it's a GOING_OUT_DAYS day
+//
+// Returns { top, bottom, shoes, outer, extras: [{ e, t }], tips: [...], emojis }.
+
+const GOING_OUT_DAYS = ["Thursday", "Friday", "Saturday"];
+
+function outfitDay(today, { morningWorkout, goingOutTonight }) {
+  const rows = today.rows.length ? today.rows : [today.now];
+  const daylight = rows.filter(r => r.isDaytime).length ? rows.filter(r => r.isDaytime) : rows;
+  const weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][new Date(today.date + "T12:00:00").getDay()];
+  return {
+    high: today.high, low: today.low, feelsHigh: today.feelsHigh, feelsLow: today.feelsLow,
+    pop: today.pop, wind: today.wind, snow: today.snow, storms: today.storms,
+    cloudCover: today.cloudCover, cloudy: today.cloudCover >= 60, overcast: today.cloudCover >= 70,
+    sunny: daylight.filter(r => r.cloud <= 30).length >= Math.max(2, daylight.length / 3),
+    rows,
+    evening: today.upcoming.filter(r => r.date === today.date && r.hour >= 20),
+    weekday,
+    gymMorning: morningWorkout,
+    goingOut: goingOutTonight || GOING_OUT_DAYS.includes(weekday),
+  };
+}
+
+function chooseOutfit(day) {
+
+  const outfit = {
+    top: "T-shirt",
+    bottom: "Jeans",
+    outer: null,
+    extras: [],
+    tips: [],
+    emojis: "👕👖",
+    shoes: "sneakers",
+  };
+
+//Base outfit A conditions
+  if(day.feelsHigh < 32){
+    outfit.top = "A long sleeve and sweatshirt"
+    outfit.bottom = "jeans or sweatpants"
+    outfit.outer = "coat"
+    outfit.shoes = "sneakers, boots, or clogs - no flip flops!"
+    outfit.extras.push({ e:"🧣" , t: "scarf"})
+    if(day.pop >= 50){
+      outfit.shoes = "sneakers or boots"
+    }
+    outfit.emojis = "🧶👖🧥🥾🧣"
+
+  }
+//Base outfit B conditions
+  else if((day.feelsHigh >= 32 && day.feelsHigh <= 50) && (day.pop >= 50 || day.cloudy)){
+    outfit.top ="sweatset"
+    outfit.bottom = null
+    outfit.shoes = "birks or clogs"
+    outfit.emojis = "☁️🛋️☕"
+    if (day.pop >= 50){
+      outfit.shoes = "sneakers or boots"
+      outfit.emojis += "☂️"
+    }
+  }
+//Base outfit C conditions (sweat set weather; lows up to 53 so 51-53° days land here)
+  else if ((day.feelsLow >= 30 && day.feelsLow <= 53) && day.feelsHigh <= 55){
+    outfit.top = "crewneck or hoodie"
+    outfit.bottom = "sweatpants"
+    outfit.shoes = "sneakers"
+    outfit.emojis = "🍂🧸☕👟🍁"
+  }
+
+// Base outfit D conditions
+  else if((day.feelsLow <= 50) && (day.feelsHigh >= 56 && day.feelsHigh <= 71)){
+    outfit.top = "tank top or t-shirt"
+    outfit.bottom = "jeans or leggings"
+    outfit.shoes = "sneakers"
+    if (!day.gymMorning) outfit.tips.push("grab a zip up for the morning")
+    outfit.emojis = "🌤️🧋👖👟🌼"
+  }
+
+// Base oufti E conditions:
+  else if ((day.feelsLow >= 50) && (day.feelsHigh <= 71)){
+    outfit.top = "short sleeve top and zip up"
+    outfit.bottom = "jeans or leggings"
+    outfit.shoes = "sneakers or flip flops"
+    outfit.emojis = "🌷🧃🌿😌👟"
+  }
+
+// Base outfit F conditions:
+  else if ((day.feelsHigh >= 72) && (day.feelsHigh <= 89)){
+    outfit.top = "short sleeve"
+    outfit.bottom = "jeans"
+    outfit.shoes = "sneakers or flip flops"
+    outfit.emojis = "🌞🧃🛼🌼✨"
+  }
+// Base outfit G conditions:
+  else if (day.feelsHigh >= 90){
+    outfit.top = "oversized t shirt"
+    outfit.bottom = "athletic shorts"
+    if(day.cloudy){
+      outfit.bottom = "shorts or jeans"
+    }
+    outfit.shoes = "flip flops"
+    outfit.emojis = "🥵🌊🍹🩴☀️"
+  }
+
+//Base outfit H conditions:
+  else if((day.feelsLow <= 30 )&& (day.feelsHigh >= 32 && (day.feelsHigh <= 55))){
+    outfit.top = "long sleeve and jacket or t-shirt and hoodie"
+    outfit.bottom = "jeans, sweatpants, or leggings"
+    outfit.shoes = "sneakers, boots, or clogs"
+    outfit.emojis = "🥶🧥☕👖🌬️"
+  };
+
+// no flip flops on overcast days, and no sun emojis when it isn't sunny
+  if (day.overcast) {
+    outfit.shoes = outfit.shoes.replace(" or flip flops", "").replace("flip flops", "sneakers");
+  }
+  if (!day.sunny) outfit.emojis = outfit.emojis.replace(/☀️|🌞/g, "☁️");
+
+// adjustments on top of base conditions
+// if theres 50% chance of rain during "out" hours
+  if (day.pop >= 50){
+    outfit.extras.push({e: "☂️" , t:"umbrella"})
+    if(day.feelsHigh < 60){
+      outfit.shoes = "sneakers or boots"
+    }
+    else if (day.feelsHigh >= 60){
+      outfit.shoes = "sneakers"
+    };
+  }
+
+// if its snowing
+  if (day.snow) {
+    if (day.feelsHigh >= 25) {
+      outfit.shoes = "sneakers or boots";
+    } else {
+      outfit.shoes = "boots";
+      outfit.outer = "coat";
+    }
+  }
+
+// (the rain heads-up tip is now the top line: "Rain after 2pm")
+
+// if sunny outside
+  if(day.sunny){
+    outfit.tips.push("make sure to bring sunglasses!");
+  };
+
+// jacket count:
+  // 1. count the reasons
+  let jacketReasons = 0;
+  if (day.wind >= 20) jacketReasons +=1;
+  if(day.pop >= 50) jacketReasons +=1;
+  if (day.feelsHigh < 50) jacketReasons +=1;
+// 2. decide if needs jacket or coat
+ if (jacketReasons >= 2) {
+  outfit.outer = "coat";
+} else if (day.wind >= 20) {
+  outfit.outer = "jacket";
+}
+
+// time rules:
+//morning workout
+// 1. find the 9am hour
+const nineAM = day.rows.find(r => r.hour === 9);
+// 2. check that it exists
+if (day.gymMorning && nineAM && nineAM.feels < 50) {
+  outfit.tips.push("add sweatpants and hoodie for your workout in the morning");
+} else if (day.gymMorning && nineAM && nineAM.feels >= 50 && nineAM.feels <= 70) {
+  outfit.tips.push("add hoodie for your workout in the morning");
+}
+//going out (plans tonight on your calendar, or a Thursday-Saturday)
+if(day.goingOut && day.evening.length > 0 && (day.evening.every(r => r.feels <= 50))){
+  outfit.tips.push("bring a jacket when you go out!")
+}
+
+  return outfit;
 }
 
 // ---------- Your schedule ----------
@@ -849,6 +1055,11 @@ function buildWidget(forecast, today, view, family) {
   w.refreshAfterDate = new Date(Date.now() + 60 * 60 * 1000);
   const lines = [view.headline, view.occasion, view.feels].filter(Boolean);
 
+  // STYLE "outfit": each outfit piece, plus extras and tips, instead of the hint line.
+  const o = view.outfit;
+  const pieces = o ? [o.top, o.bottom, o.shoes, o.outer].filter(Boolean) : null;
+  const notes = o ? [...o.extras.map(x => x.t), ...o.tips].join(" · ") : "";
+
   // Lock screen widgets: plain text, no background.
   if (family === "accessoryInline") {
     w.addText(`${skyEmoji(today)} ${view.headline}`);
@@ -856,7 +1067,8 @@ function buildWidget(forecast, today, view, family) {
   }
   if (family === "accessoryRectangular") {
     addText(w, view.headline, Font.semiboldSystemFont(12), WHITE, 2).minimumScaleFactor = 0.5;
-    for (const line of lines.slice(1)) addText(w, line, Font.systemFont(11), WHITE, 1).minimumScaleFactor = 0.5;
+    const rest = pieces ? [pieces.slice(0, 2).join(" · "), pieces.slice(2).join(" · ")].filter(Boolean) : lines.slice(1);
+    for (const line of rest) addText(w, line, Font.systemFont(11), WHITE, 1).minimumScaleFactor = 0.5;
     return w;
   }
   if (family === "accessoryCircular") {
@@ -872,6 +1084,16 @@ function buildWidget(forecast, today, view, family) {
 
   const rain = today.pop >= 20 ? `  💧${today.pop}%` : "";
   const header = `${skyEmoji(today)} ${rangeText(today.low, today.high)}${rain}`;
+
+  if (family === "small" && pieces) {
+    addText(w, header, Font.mediumSystemFont(11), SOFT, 1);
+    w.addSpacer(3);
+    addText(w, view.headline, Font.boldSystemFont(12), WHITE, 2);
+    w.addSpacer(4);
+    for (const p of pieces) addText(w, p, Font.semiboldSystemFont(11), WHITE, 2);
+    w.addSpacer();
+    return w;
+  }
 
   if (family === "small") {
     addText(w, header, Font.mediumSystemFont(11), SOFT, 1);
@@ -895,11 +1117,29 @@ function buildWidget(forecast, today, view, family) {
   addText(top, statusText(forecast), Font.systemFont(10), SOFT, 1);
   w.addSpacer(large ? 10 : 5);
 
+  if (pieces && !large) {
+    // Medium, outfit style: no room for the second change, so the outfit gets two lines.
+    addText(w, view.headline, Font.boldSystemFont(14), WHITE, 1);
+    if (view.occasion) { w.addSpacer(2); addText(w, view.occasion, Font.semiboldSystemFont(12), WHITE, 1); }
+    w.addSpacer(4);
+    addText(w, pieces.slice(0, 2).join(" · "), Font.semiboldSystemFont(13), WHITE, 2);
+    if (pieces.length > 2) addText(w, pieces.slice(2).join(" · "), Font.semiboldSystemFont(13), WHITE, 2);
+    if (notes) { w.addSpacer(2); addText(w, notes, Font.systemFont(10), SOFT, 2).minimumScaleFactor = 0.6; }
+    w.addSpacer();
+    return w;
+  }
+
   addText(w, view.headline, Font.boldSystemFont(large ? 18 : 15), WHITE, 2);
   if (view.occasion) { w.addSpacer(large ? 6 : 3); addText(w, view.occasion, Font.semiboldSystemFont(large ? 15 : 13), WHITE, 2); }
   if (view.second) { w.addSpacer(large ? 6 : 2); addText(w, view.second, Font.mediumSystemFont(large ? 15 : 12), WHITE, 1); }
   w.addSpacer(large ? 10 : 3);
-  addText(w, view.feels, Font.systemFont(large ? 14 : 12), SOFT, 2);
+  if (pieces) {
+    // Large, outfit style: one line per piece, then extras and tips.
+    for (const p of pieces) addText(w, p, Font.semiboldSystemFont(15), WHITE, 2);
+    if (notes) { w.addSpacer(6); addText(w, notes, Font.systemFont(13), SOFT, 3); }
+  } else {
+    addText(w, view.feels, Font.systemFont(large ? 14 : 12), SOFT, 2);
+  }
   w.addSpacer();
 
   if (large && today.rows.length) {
