@@ -6,6 +6,7 @@
 // and checks what the widget says.
 
 import { execFileSync } from "child_process";
+import { readFileSync } from "fs";
 
 const BASE_DAY = { date: "2026-10-22", now: 8, low: 40, high: 60, temps: null, sky: "Sunny", rain: null, snow: false, wind: 0, windFrom: 0, gust: null, humidity: 40 };
 
@@ -26,6 +27,13 @@ function run(dayChanges, { gym = null, events = [], size = "medium" } = {}) {
   const json = out.split("@@JSON")[1];
   if (!json) throw new Error("widget didn't build:\n" + out.trim());
   return JSON.parse(json);
+}
+
+function runDemo(scene = "presentation", size = "medium") {
+  const out = execFileSync("node", ["testRun.mjs", "demo", scene, size, "--json"], {
+    cwd: new URL(".", import.meta.url).pathname, encoding: "utf8",
+  });
+  return JSON.parse(out.split("@@JSON")[1]);
 }
 
 const text = r => r.lines.join(" | ");
@@ -249,6 +257,20 @@ const tests = [
   ["no calendar access: no occasion line, widget still works", () => {
     const r = run({}, { gym: "error" });
     return r.view.occasion === null && r.view.headline && r.view.feels;
+  }],
+
+  // ---------- Demo mode ----------
+  ["demo mode is off by default", () => {
+    return /DEMO_MODE: false,/.test(readFileSync(new URL("./DigitalDresser.js", import.meta.url), "utf8"));
+  }],
+  ["demo: rain, drop, and presentation all visible; says 'Demo', not your town", () => {
+    const r = runDemo();
+    return r.view.headline === "Rain after 2pm" && /^Drops to 40° after sunset/.test(r.view.second)
+      && r.view.occasion.startsWith("Presentation at 2pm") && r.view.morningWorkout && text(r).includes("Demo ·");
+  }],
+  ["demo workout scene: workout line visible", () => {
+    const r = runDemo("workout");
+    return /^Workout at 7am · \d+°, warming to \d+° after$/.test(r.view.occasion) && r.view.headline === "Rain after 2pm";
   }],
 
   // ---------- Times of day ----------

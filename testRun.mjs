@@ -2,9 +2,10 @@
 //
 //   node testRun.mjs          real NOAA weather for LIVE_LOCATION
 //   node testRun.mjs fake     the made-up day in FAKE_DAY below
+//   node testRun.mjs demo     the widget's own demo mode (add "workout" for the workout scene)
 //
 // Add "small", "medium", or "large" at the end to pick a widget size,
-// e.g.  node testRun.mjs fake large
+// e.g.  node testRun.mjs fake large   or   node testRun.mjs demo workout small
 
 import fs from "fs";
 import os from "os";
@@ -44,7 +45,11 @@ const fakeEvents = process.env.FAKE_EVENTS_JSON ? JSON.parse(process.env.FAKE_EV
 
 // ---------- Test plumbing (no need to edit) ----------
 
-const [mode, size = "medium"] = process.argv[2] === "fake" ? ["fake", process.argv[3]] : ["live", process.argv[2]];
+const SIZES = ["small", "medium", "large", "accessoryInline", "accessoryRectangular", "accessoryCircular"];
+const words = process.argv.slice(2);
+const mode = words.includes("fake") ? "fake" : words.includes("demo") ? "demo" : "live";
+const size = words.find(w => SIZES.includes(w)) || "medium";
+const scene = words.includes("workout") ? "workout" : "presentation";
 // The made-up day happens in Denver's time zone (-06:00 in summer, -07:00 in winter).
 const offsetOn = date => new Intl.DateTimeFormat("en-US", { timeZone: "America/Denver", timeZoneName: "longOffset" })
   .formatToParts(new Date(`${date}T12:00:00Z`)).find(p => p.type === "timeZoneName").value.replace("GMT", "") || "+00:00";
@@ -161,6 +166,7 @@ Object.assign(globalThis, {
 
 // Run the real script, and peek at `today` and `view` on the way through.
 let src = fs.readFileSync(new URL("./DigitalDresser.js", import.meta.url), "utf8");
+if (mode === "demo") src = src.replace(/DEMO_MODE: false/, "DEMO_MODE: true").replace(/DEMO_SCENE: "\w+"/, `DEMO_SCENE: "${scene}"`);
 const hook = "const view = buildView(";
 if (!src.includes(hook)) throw new Error("testRun.mjs can't find buildView() in DigitalDresser.js");
 src = src.replace(/(const view = buildView\([^;]*\);)/, "$1 globalThis.__today = today; globalThis.__view = view; globalThis.__plans = plans;");

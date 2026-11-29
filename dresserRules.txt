@@ -1,97 +1,84 @@
 DIGITALDRESSER RULES
-All temperatures are FEELS-LIKE (day.feelsHigh / day.feelsLow).
-Cloudy daytime hours count as up to 5° colder (at 100% cloud cover).
-"Hours out" = 7am-9pm. Evening = 8pm-midnight.
-"Cloudy" = 60%+ cloud cover. "Overcast" = 70%+. "Sunny" = at least a third of daylight hours at 30% or less.
+The widget gives information, not instructions. Every line leads with a weather
+fact and its time. Clothing comes after, as an optional soft hint, one or two
+items at most, never a full outfit, and nothing starts with "wear", "bring", etc.
+All of these numbers and messages live in RULES at the top of DigitalDresser.js.
+
+It looks at the hours from now until 10pm. After 10pm it shows current conditions.
 
 
-BASE OUTFIT
-Check top to bottom. The first one that matches wins.
-
-  A. High below 32
-     top:    Long sleeve + sweatshirt
-     outer:  Coat
-     bottom: Jeans or sweatpants
-     shoes:  Sneakers, boots, or clogs (no flip-flops)
-
-  B. Cloudy or rain 50%+, high 32-50
-     top:    Sweatset
-     bottom: (none, sweatset covers it)
-     shoes:  Birks or clogs (if rain 50%+: sneakers or boots)
-
-  C. Low 30-50, high up to 55 (sweat set weather)
-     top:    Crewneck or hoodie
-     bottom: Sweatpants
-     shoes:  Sneakers
-
-  D. Low 50 or below, high 56-71 (warms up)
-     top:    Tank top or t-shirt
-     bottom: Jeans or leggings
-     shoes:  Sneakers
-     tip:    "Grab a zip-up for the morning" (only if no morning Gym event)
-
-  E. Low above 50, high up to 71
-     top:    Short-sleeve top + zip-up
-     bottom: Jeans or leggings
-     shoes:  Sneakers or flip-flops
-
-  F. High 72-89
-     top:    T-shirt
-     bottom: Jeans
-     shoes:  Sneakers or flip-flops
-
-  G. High 90+
-     top:    Oversized t-shirt + shorts, OR a dress
-     shoes:  Flip-flops
-     if cloudy: shorts OR jeans
-
-   H. Low below 30, high 32-55
-     top:    Long sleeve + jacket, OR t-shirt + hoodie
-     bottom: Jeans, sweatpants, or leggings
-     shoes:  Sneakers, boots, or clogs (no flip-flops)
+LAYOUT (top to bottom)
+  1. How the day changes      the most important change today
+  2. Your plans               one line, if anything on the calendar matches
+  3. The next change          if there is one and there's room (not on small)
+  4. How it feels             feels-like + a soft hint
 
 
+1. HOW THE DAY CHANGES
+Pick ONE for the top line, in this order. The next one goes on line 3.
 
-ADJUSTMENTS (apply after the base outfit)
+  1. Snow    40%+ chance and snow in the forecast
+             "Snow starting around 6pm" / "Snowing now, clearing by 3pm"
+  2. Rain    40%+ chance
+             "Rain after 2pm" / "Raining now, clearing by 3pm" /
+             "Raining now through the evening"
+  3. Drop    measured around sunset: the warmest temperature before sunset vs.
+             2 hours after it. Counts if it falls 10°+, or falls 5°+ and ends below 45°.
+             "Drops to 38° after sunset (4:37pm)"
+             With plans tonight, measured at that time instead: "Drops to 42° by 8pm"
+             Already past sunset: now vs. the coldest hour left: "Drops to 38° by 9pm"
+  4. Wind    15+ mph, or gusts 25+ mph
+             "Windy from 11am, gusts to 30 mph"
 
-  Rain 50%+ during hours out:
-     add umbrella (no rain jacket)
-     high below 60 -> shoes = Sneakers or boots (no clogs, Birks, or flip-flops)
-     high 60+      -> flip-flops become sneakers
-
-  Afternoon rain heads-up (3+ hours in a row over 50%):
-     tip: "Heads up, it might rain starting at {start} until {end},
-           if you're going to be out then grab an umbrella"
-
-  Snowing:
-     high 25 and up -> shoes = Sneakers or boots
-     high below 25  -> shoes = Boots, outer = Coat
-
-  Sunny: add sunglasses
-  Overcast: no flip-flops, and no sun emojis
-
-
-JACKET COUNT
-  Reasons for a jacket: windy (20+ mph), rain 50%+, cold (high below 50)
-     rain alone          -> umbrella only, no jacket
-     cold alone          -> no change (the base outfit already handles it)
-     windy alone         -> Jacket
-     any 2 or more       -> Coat
+  Nothing notable:
+             moves less than 10°   "Steady all day, 58–66°"
+                                   ("the rest of the day" after noon, "tonight" after 5pm)
+             moves 10° or more     "Dry all day, 44–60°"
 
 
-TIME RULES
+2. YOUR PLANS
+Read today's events from every calendar on the phone. Look for these words in the
+title (capitals don't matter, whole words only). Show ONE line, for the highest
+kind on the list, and the earliest event of that kind. The real title never shows.
 
-  Workout: only on days with a "Gym" calendar event before 11am
-  (if the calendar can't be read: Monday, Tuesday, Wednesday). Uses the 9am feels-like:
-     below 50 -> add sweatpants + sweatshirt for workout
-     50-70    -> add hoodie for workout
+  1. Formal         funeral, wedding, ceremony, graduation          hint: dressier day
+  2. Professional   presentation, interview, career fair,
+                    networking, meeting with                        hint: dressier day
+  3. Going out      dinner, party, date, game, concert, bar
+  4. Workout        gym, lift, workout, pilates, yoga, run,
+                    practice, climb, or ANYTHING on the "Gym" calendar
 
-  Going out (Thursday, Friday, Saturday):
-     if no evening hour feels above 50   -> add jacket to going-out outfit
-     (on these days the widget switches to tomorrow at 9pm instead of 7pm)
+  "Presentation at 2pm · dressier day, 61° then"
+  "Workout at 7am · 38°, warming to 50° after"      (if it warms 5°+ by the end)
+  "Going out at 8pm · drops to 42°"                 (if it's 10°+ colder than earlier)
+  "At the gym now · 45°"                            (already started)
+  "Wedding today · 55–68°"                          (all-day formal event)
 
-  All tips show, not just one.
+  Skip: events that are over, and all-day events that aren't formal.
+  A workout before noon hides the zip-up hint.
+  No calendar access: no plans line, everything else works.
 
 
-SENTENCE
-  "Between {low} and {high} today, DigitalDresser recommendation is ..."
+4. HOW IT FEELS
+  Fact (feels-like):
+    warms 5°+ later      "Feels like 50° this morning, warming to 58° by noon"
+    moves less than 5°   "Feels like 48° all day"
+    otherwise            "Feels like 40–52°"
+
+  Hint, from the AVERAGE feels-like from now until 10pm:
+    below 32     coat weather
+    32-44        a warm layer might help
+    45-53        good sweat set weather
+    54-64        a light layer might help
+    65-71        t-shirt weather
+    72-89        short sleeve weather
+    90+          shorts weather
+
+  Zip-up instead: coldest morning feels-like 50° or less AND warmest 56° or more
+    -> "a zip-up might help this morning"   (not on morning workout days)
+
+
+FUTURE WORK (not built, or switched off)
+  Cloud cover: CLOUD_ADJUSTMENTS = false. When true, cloudy daytime hours feel up
+  to 5° colder and the background fades to gray.
+  Anchor piece mode, night-before preview: not built.

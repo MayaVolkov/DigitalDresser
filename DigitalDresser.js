@@ -129,6 +129,15 @@ const RULES = {
         "run": "Workout", "practice": "Workout", "climb": "Workout" } },
   ],
 
+  // ---------- Demo mode (for screenshots) ----------
+  // true = use a made-up day instead of your real weather, calendar, and location:
+  //   rain from 2pm, 40° by 6:30pm, a presentation at 2pm, and a workout in the morning.
+  // DEMO_SCENE picks which plan the occasion line shows (only one ever shows):
+  //   "presentation"  8am, at the gym now, presentation at 2pm (the presentation wins)
+  //   "workout"       6:30am, workout at 7am, no presentation
+  DEMO_MODE: false,
+  DEMO_SCENE: "presentation",
+
   // ---------- Cloud cover (future work, off for now) ----------
   // true = cloudy daytime hours feel up to OVERCAST_COOLING_F colder,
   // and the background fades to gray.
@@ -258,6 +267,7 @@ function hourlyValues(series) {
 }
 
 async function loadForecast() {
+  if (RULES.DEMO_MODE) return demoForecast();
   try {
     const coords = await getCoordinates();
     const forecast = { ...(await getHourlyForecast(coords)), locationSource: coords.source, locationSavedAt: coords.savedAt };
@@ -606,6 +616,7 @@ function buildView(today, plans = []) {
 async function readSchedule(today) {
   const offset = today.now.utcOffsetMin;
   const dayStart = Date.parse(`${today.date}T00:00:00Z`) - offset * 60 * 1000;   // midnight, forecast time zone
+  if (RULES.DEMO_MODE) return demoEvents().map(categorize).filter(Boolean).sort((a, b) => a.startMs - b.startMs);
   try {
     const all = await Calendar.forEvents();
     const wanted = all.filter(c => !RULES.CALENDARS || RULES.CALENDARS.includes(c.title) || c.title === RULES.GYM_CALENDAR);
@@ -702,6 +713,67 @@ function occasionText(plan, today, nowMs) {
   }
   const values = { label: plan.label, time: clockText(plan.startMs, offset), hint: plan.hint, weather };
   return { text: fill(plan.hint ? T.occasionHint : T.occasion, values), drops };
+}
+
+// ---------- Demo mode ----------
+//
+// A made-up day (today's date, in Denver) for screenshots. Nothing is fetched,
+// your real calendar isn't read, and the widget says "Demo" instead of your town.
+
+const DEMO = {
+  lat: 39.7392, lon: -104.9903,
+  nowHour: { presentation: 8, workout: 6.5 },
+  //       6am                                    noon                                  6pm
+  temps: [36, 38, 41, 44, 47, 50, 53, 55, 54, 52, 50, 45, 40, 38, 37, 36, 35, 34],   // 6am to 11pm
+  rainFrom: 14, rainTo: 17, rainChance: 70,
+  events: {
+    presentation: [
+      { title: "Morning lift", calendar: "Gym", start: 7, end: 9 },
+      { title: "Presentation", calendar: "Classes", start: 14, end: 15 },
+    ],
+    workout: [
+      { title: "Morning lift", calendar: "Gym", start: 7, end: 9 },
+    ],
+  },
+};
+
+function demoClock() {
+  const d = new Date();
+  const offsetMin = -d.getTimezoneOffset();
+  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const sign = offsetMin < 0 ? "-" : "+";
+  const offset = `${sign}${String(Math.floor(Math.abs(offsetMin) / 60)).padStart(2, "0")}:${String(Math.abs(offsetMin) % 60).padStart(2, "0")}`;
+  const midnight = Date.parse(`${date}T00:00:00${offset}`);
+  return { date, offset, at: hour => midnight + hour * 3600 * 1000 };
+}
+
+function demoForecast() {
+  const { date, offset, at } = demoClock();
+  // Freeze the clock at the scene's time so the screenshot is the same whenever you take it.
+  const frozen = at(DEMO.nowHour[RULES.DEMO_SCENE] || 8);
+  Date.now = () => frozen;
+  const periods = DEMO.temps.map((temperature, i) => {
+    const h = 6 + i;
+    const raining = h >= DEMO.rainFrom && h < DEMO.rainTo;
+    return {
+      startTime: `${date}T${String(h).padStart(2, "0")}:00:00${offset}`,
+      isDaytime: h >= 6 && h < 17,
+      temperature, temperatureUnit: "F",
+      probabilityOfPrecipitation: { value: raining ? DEMO.rainChance : 5 },
+      relativeHumidity: { value: 55 },
+      windSpeed: "8 mph",
+      shortForecast: raining ? "Rain Showers" : h < DEMO.rainFrom ? "Partly Sunny" : "Mostly Cloudy",
+    };
+  });
+  return { place: "Demo", lat: DEMO.lat, lon: DEMO.lon, periods, grid: {}, locationSource: "pinned", savedAt: frozen, stale: false };
+}
+
+function demoEvents() {
+  const { at } = demoClock();
+  return (DEMO.events[RULES.DEMO_SCENE] || DEMO.events.presentation).map(e => ({
+    title: e.title, calendar: { title: e.calendar }, isAllDay: false,
+    startDate: new Date(at(e.start)), endDate: new Date(at(e.end)),
+  }));
 }
 
 // ---------- Drawing the widget ----------

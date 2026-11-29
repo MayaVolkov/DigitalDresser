@@ -1,29 +1,32 @@
 # DigitalDresser
 
-An iPhone home-screen widget that reads today's weather forecast and tells me what to wear, based on my own outfit rules.
+An iPhone home-screen widget that shows how today's weather will change and feel, and what's on my schedule, with a soft hint about what might work. It gives the information behind the choice. The final say is mine.
 
 It runs in [Scriptable](https://scriptable.app) (free, JavaScript) and uses the National Weather Service's free [api.weather.gov](https://www.weather.gov/documentation/services-web-api) hourly forecast, so it works anywhere in the US and needs no API key.
 
 ## What it shows
 
-- An outfit (top, bottom, shoes, outer layer) picked from the day's feels-like temperatures, cloud cover, rain, snow and wind. Overcast days count as a few degrees colder.
-- Extras like an umbrella or scarf
-- Tips, for example:
-  - "Heads up, it might rain starting at 3pm until 6pm…"
-  - what to wear for a morning workout, on days with an event in my "Gym" calendar
-  - a jacket reminder for going out Thursday through Saturday
-- An emoji row that matches the day's vibe, plus a weather icon
-- A background color that follows temperature and fades to gray when it's cloudy
+```
+🌧️ 36–55°  💧70%                    Denver · 8:00am
+Rain after 2pm                                 ← the most important change today
+Presentation at 2pm · dressier day, 54° then   ← today's plans, with the weather then
+Drops to 40° after sunset (4:37pm)             ← the next change, if there's room
+Feels like 36° this morning, warming to 55° by 1pm · a warm layer might help
+```
 
-It looks at the hours you're likely to be out (7am–9pm). In the evening it switches to tomorrow's outfit: after 7pm, or after 9pm on Thursday through Saturday.
+- **Top line: how the day changes.** It looks from now until 10pm for snow, rain, a big temperature drop, and wind, in that order of importance, and shows the time each one starts. The drop is measured around sunset. On a calm day it says something like "Steady all day, 58–66°".
+- **Your plans.** It reads today's events from your calendars and recognizes workouts, professional events (presentations, interviews), formal events (weddings, funerals) and going out (dinner, parties). It shows one line, with the time and the temperature then. Event titles are never shown.
+- **How it feels.** The feels-like temperature and when it changes, plus one optional hint ("good sweat set weather"). It never gives a full outfit and never says "wear" or "bring".
+
+After 10pm it shows current conditions. If it can't get a forecast, it shows the last saved one. Errors never appear on the widget itself.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `DigitalDresser.js` | The widget. The outfit rules live in `chooseOutfit()` |
+| `DigitalDresser.js` | The widget. Every threshold and message is in the `RULES` section at the top |
 | `dresserRules.txt` | The rules in plain English |
-| `testRun.mjs` | Runs the widget on a Mac with Node, using live weather or a made-up day |
+| `testRun.mjs` | Runs the widget on a Mac with Node, using live weather, a made-up day, or demo mode |
 | `tests.mjs` | Scenario tests (run with `node tests.mjs`) |
 
 ## Install on your iPhone
@@ -33,23 +36,37 @@ It looks at the hours you're likely to be out (7am–9pm). In the evening it swi
 3. Run it once in Scriptable and allow location access ("While Using the App or Widgets") and calendar access.
 4. Add a Scriptable widget to your home screen (small, medium, large or lock screen), then edit it and pick **DigitalDresser** as the script.
 
-For the workout tips, the widget reads a calendar named **Gym** (change `GYM_CALENDAR` at the top of the file). A Google calendar works too, as long as the Google account is added to the iPhone's Calendar accounts. If the calendar can't be read, it falls back to `USUAL_GYM_DAYS`.
-
 To use a fixed location instead of GPS, set the widget's **Parameter** to `lat,lon`, e.g. `39.7392,-104.9903`.
+
+### Google Calendar
+
+Scriptable reads whatever calendars the iPhone's Calendar app shows, so Google calendars work once they're on the phone:
+
+1. **Settings → Apps → Calendar → Calendar Accounts → Add Account → Google**, and turn **Calendars** on.
+2. Extra Google calendars (like "Gym") may not sync to the iPhone on their own. On a computer, go to [calendar.google.com/calendar/syncselect](https://calendar.google.com/calendar/syncselect), tick each calendar you want, and save.
+3. Open the iPhone Calendar app and tap **Calendars** at the bottom to check they're listed.
+4. Run the script in Scriptable. The log at the bottom lists every calendar it can see and says if it didn't find "Gym".
+
+`RULES.CALENDARS` limits which calendars it reads (all of them by default). Everything on the `GYM_CALENDAR` calendar counts as a workout.
 
 ## Make it yours
 
-Everything about *what to wear* is in `chooseOutfit(day)` in `DigitalDresser.js`. The comment above it lists everything `day` contains, such as `feelsHigh`, `feelsLow`, `pop` (chance of rain), `cloudy`, `snow`, `rows` (hour by hour) and `rainWindow`. It also lists what the function should return. Swap in your own rules and leave the rest as is.
+Everything is in `RULES` at the top of `DigitalDresser.js`: when rain counts, how big a drop is, the hint for each feels-like range, the keywords for each kind of plan, and the wording of every message. In a message, words in `{curly braces}` get filled in by the widget.
 
-Also change `USER_AGENT` near the top to your own contact info. The weather service asks every app to identify itself.
+## Demo mode (for screenshots)
+
+Set `DEMO_MODE: true` in `RULES` to show a made-up day instead of real data: rain from 2pm, 40° after sunset, a presentation at 2pm and a morning workout. It says "Demo" instead of your town and doesn't read your calendar. Only one plan line ever shows, so `DEMO_SCENE` picks between `"presentation"` and `"workout"`. Set it back to `false` when you're done.
 
 ## Test on a Mac
 
 Requires [Node.js](https://nodejs.org).
 
 ```sh
-node testRun.mjs              # live weather (set LIVE_LOCATION in the file)
-node testRun.mjs fake         # a made-up day (edit FAKE_DAY in the file)
-node testRun.mjs fake large   # pick the widget size: small, medium, large
-node tests.mjs                # run all scenario tests
+node testRun.mjs                 # live weather (set LIVE_LOCATION in the file)
+node testRun.mjs fake            # a made-up day (edit FAKE_DAY and FAKE_EVENTS in the file)
+node testRun.mjs demo            # demo mode; add "workout" for the workout scene
+node testRun.mjs fake large      # pick the widget size: small, medium, large
+node tests.mjs                   # run all scenario tests
 ```
+
+The version from before the research changes is saved as the git tag `pre-research`.
