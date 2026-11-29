@@ -3,11 +3,11 @@
 //   node tests.mjs
 //
 // Each test runs the real widget on a made-up day (through testRun.mjs)
-// and checks the outfit, tips, and widget text.
+// and checks what the widget says.
 
 import { execFileSync } from "child_process";
 
-const BASE_DAY = { date: "2026-10-22", low: 40, high: 60, sky: "Sunny", rain: null, wind: 0, humidity: 40 };
+const BASE_DAY = { date: "2026-10-22", now: 8, low: 40, high: 60, temps: null, sky: "Sunny", rain: null, snow: false, wind: 0, windFrom: 0, gust: null, humidity: 40 };
 
 function run(dayChanges, { gym = null, size = "medium" } = {}) {
   const out = execFileSync("node", ["testRun.mjs", "fake", size, "--json"], {
@@ -24,79 +24,95 @@ function run(dayChanges, { gym = null, size = "medium" } = {}) {
   return JSON.parse(json);
 }
 
-const tips = r => r.outfit.tips.join(" | ").toLowerCase();
+const text = r => r.lines.join(" | ");
+
+// Lines that tell you what to do. Checked at the start of every widget line,
+// and right after every " · " separator.
+const COMMANDS = /^(wear|bring|grab|don'?t|skip|add|make sure|take|put on|pack|throw on|remember)\b/i;
+const commandIn = r => r.lines
+  .flatMap(l => l.split(" · "))
+  .map(s => s.replace(/^[^A-Za-z0-9]+/, "").trim())   // drop leading emoji/spaces
+  .find(s => COMMANDS.test(s));
+
+// A spread of days: every temperature range, rain, snow, wind, gym, after hours.
+const SWEEP = [
+  ...[[-5, 20], [20, 35], [30, 44], [45, 53], [51, 53], [50, 62], [40, 65], [60, 70], [65, 80], [75, 88], [85, 98]]
+    .map(([low, high]) => [{ low, high }, {}]),
+  [{ rain: { from: 14, to: 17, chance: 70 } }, {}],
+  [{ low: 20, high: 30, rain: { from: 10, to: 15, chance: 80 }, snow: true }, {}],
+  [{ wind: 22 }, {}],
+  [{ low: 40, high: 65 }, { gym: 8 }],
+  [{ low: 40, high: 65 }, { gym: "error" }],
+  [{ now: 22 }, {}],
+];
 
 const tests = [
-  // ---------- 45-53° feels-like bracket ----------
-  ["45-53 gives a sweat set", () => {
-    const r = run({ low: 45, high: 53 });
-    return r.outfit.top === "crewneck or hoodie" && r.outfit.bottom === "sweatpants" && r.outfit.shoes === "sneakers";
+  // ---------- Feature 1: information, not commands ----------
+  ["no widget text starts with a command, across every scenario", () => {
+    for (const size of ["small", "medium", "large"]) {
+      for (const [day, opts] of SWEEP) {
+        const r = run(day, { ...opts, size });
+        const bad = commandIn(r);
+        if (bad) throw new Error(`"${bad}" (${size}, ${JSON.stringify(day)})`);
+      }
+    }
+    return true;
   }],
-  ["45-53 on a cloudy day also gives a sweat set", () => {
-    const r = run({ low: 45, high: 53, sky: "Cloudy" });
-    return r.outfit.bottom === "sweatpants";
+  ["every clothing hint comes after the weather fact that triggered it", () => {
+    for (const [day, opts] of SWEEP) {
+      const r = run(day, opts);
+      if (!/^Feels like -?\d+°/.test(r.view.feels)) throw new Error(`feels line: "${r.view.feels}"`);
+      const [fact, hint] = r.view.feels.split(" · ");
+      if (hint && !/\d+°/.test(fact)) throw new Error(`hint without a fact: "${r.view.feels}"`);
+    }
+    return true;
   }],
-  ["45-53 Thursday with a cold evening keeps the going-out jacket tip", () => {
-    const r = run({ low: 45, high: 53, date: "2026-10-22" });
-    return tips(r).includes("jacket when you go out");
+  ["no full outfits: no head-to-toe item lists anywhere", () => {
+    const items = /jeans|leggings|sneakers|flip flops|boots|clogs|birks|tank top|crewneck/i;
+    return SWEEP.every(([day, opts]) => !items.test(text(run(day, opts))));
   }],
-
-  // ---------- Overcast ----------
-  ["overcast 70° is marked overcast with a cloud icon", () => {
-    const r = run({ low: 62, high: 72, sky: "Cloudy" });
-    return r.day.overcast === true && r.lines.some(l => l.includes("☁️ Today"));
-  }],
-  ["overcast 70° has no flip flops", () => {
-    const r = run({ low: 62, high: 72, sky: "Cloudy" });
-    return !r.outfit.shoes.includes("flip");
-  }],
-  ["overcast hot day has no flip flops", () => {
-    const r = run({ low: 75, high: 95, sky: "Cloudy" });
-    return !r.outfit.shoes.includes("flip");
-  }],
-  ["overcast day has no sun in the emojis", () => {
-    const r = run({ low: 62, high: 72, sky: "Cloudy" });
-    return !/☀️|🌞/.test(r.outfit.emojis);
-  }],
-  ["sunny 70° still allows flip flops", () => {
-    const r = run({ low: 62, high: 72, sky: "Sunny" });
-    return r.outfit.shoes.includes("flip");
+  ["times are included when the feels-like changes", () => {
+    const r = run({ low: 45, high: 62 });
+    return /warming to \d+° by (\d+(am|pm)|noon)/.test(r.view.feels);
   }],
 
-  // ---------- Morning tips and the Gym calendar ----------
-  ["Gym at 8am: workout tip, no zip-up tip", () => {
+  // ---------- Feels-like fix ----------
+  ["feels like 49° gives a sweat set hint", () => {
+    return run({ low: 48, high: 50 }).view.feels.includes("sweat set");
+  }],
+  ["feels like 45-53° gives a sweat set hint", () => {
+    return run({ low: 45, high: 53 }).view.feels.includes("sweat set");
+  }],
+  ["feels like 51-53° gives a sweat set, not t-shirt + zip-up", () => {
+    const f = run({ low: 51, high: 53 }).view.feels;
+    return f.includes("sweat set") && !/t-shirt|zip/.test(f);
+  }],
+
+  // ---------- Morning zip-up and the Gym calendar ----------
+  ["cool morning, warm day: zip-up hint", () => {
+    return run({ low: 40, high: 65 }).view.feels.includes("zip-up");
+  }],
+  ["Gym at 8am: workout line, no zip-up hint", () => {
     const r = run({ low: 40, high: 65 }, { gym: 8 });
-    return tips(r).includes("workout") && !tips(r).includes("zip up");
+    return /workout/i.test(text(r)) && !text(r).includes("zip-up");
   }],
-  ["no Gym event: zip-up tip, no workout tip", () => {
-    const r = run({ low: 40, high: 65 }, { gym: null });
-    return tips(r).includes("zip up") && !tips(r).includes("workout");
+  ["Gym at 1pm isn't a morning workout", () => {
+    const r = run({ low: 40, high: 65 }, { gym: 13 });
+    return !/workout/i.test(text(r)) && text(r).includes("zip-up");
   }],
-  ["Gym at 11am doesn't count as a morning workout", () => {
-    const r = run({ low: 40, high: 65 }, { gym: 11 });
-    return r.day.gymMorning === false;
-  }],
-  ["calendar error on a Monday falls back to a gym day", () => {
-    const r = run({ date: "2026-10-26" }, { gym: "error" });
-    return r.day.gymMorning === true && r.day.gymSource === "usual days";
-  }],
-  ["calendar error on a Thursday falls back to no gym", () => {
-    const r = run({ date: "2026-10-22" }, { gym: "error" });
-    return r.day.gymMorning === false;
+  ["no calendar access: widget still works, zip-up hint shows", () => {
+    const r = run({ low: 40, high: 65 }, { gym: "error" });
+    return r.view.headline && r.view.feels.includes("zip-up");
   }],
 
-  // ---------- Layout and existing rules ----------
-  ["each outfit piece gets its own widget line", () => {
-    const r = run({ low: 40, high: 65 });
-    return [r.outfit.top, r.outfit.bottom, r.outfit.shoes].filter(Boolean).every(p => r.lines.includes(p));
+  // ---------- Times of day ----------
+  ["after 10pm: current conditions instead of the day", () => {
+    const r = run({ now: 22 });
+    return /^\d+° now/.test(r.view.headline) && r.today.afterHours;
   }],
-  ["freezing day gives a coat", () => {
-    const r = run({ low: 10, high: 25 });
-    return r.outfit.outer === "coat";
-  }],
-  ["3 hours of rain gives the heads-up with times", () => {
-    const r = run({ rain: { from: 14, to: 17, chance: 70 } });
-    return tips(r).includes("starting at 2pm until 5pm");
+  ["never switches to tomorrow", () => {
+    const r = run({ now: 20 });
+    return !/tomorrow/i.test(text(r)) && r.today.date === BASE_DAY.date;
   }],
 ];
 

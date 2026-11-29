@@ -18,11 +18,16 @@ const LIVE_LOCATION = { lat: 39.7392, lon: -104.9903 }; // Denver
 // at 6am to `high` at 3pm, then cool off in the evening.
 const FAKE_DAY = {
   date: "2026-10-22",        // pick a date to test weekday rules (this one is a Thursday)
+  now: 8,                    // pretend it's this hour right now (8 = 8am)
   low: 28,
   high: 45,
+  temps: null,               // or exact temps for some hours, e.g. { 8: 55, 15: 55, 18: 41 } (filled in between)
   sky: "Cloudy",             // e.g. "Sunny", "Mostly Cloudy", "Light Snow", "Chance Showers And Thunderstorms"
   rain: { from: 14, to: 17, chance: 70 }, // rain from 2pm to 5pm; use null for a dry day
+  snow: false,               // true = the rain hours are snow instead
   wind: 0,                   // mph. Above 3 makes cold days feel colder (wind chill)
+  windFrom: 0,               // the wind starts at this hour
+  gust: null,                // gusts in mph, or null
   humidity: 40,
 };
 
@@ -37,26 +42,45 @@ const fakeGym = process.env.FAKE_GYM_JSON ? JSON.parse(process.env.FAKE_GYM_JSON
 // ---------- Test plumbing (no need to edit) ----------
 
 const [mode, size = "medium"] = process.argv[2] === "fake" ? ["fake", process.argv[3]] : ["live", process.argv[2]];
+const OFFSET = "-07:00";  // the made-up day's time zone (Mountain Standard Time)
+const at = (date, h) => `${date}T${String(h).padStart(2, "0")}:00:00${OFFSET}`;
+
+// Temperature at hour h: exact `temps` if given (filled in between), otherwise the low/high curve.
+function tempAt(d, h) {
+  if (d.temps) {
+    const known = Object.keys(d.temps).map(Number).sort((a, b) => a - b);
+    const before = known.filter(k => k <= h).pop(), after = known.find(k => k >= h);
+    if (before == null) return d.temps[after];
+    if (after == null || after === before) return d.temps[before];
+    return d.temps[before] + (d.temps[after] - d.temps[before]) * (h - before) / (after - before);
+  }
+  return h <= 15
+    ? d.low + (d.high - d.low) * (Math.max(h, 6) - 6) / 9
+    : d.high - (d.high - d.low) * 0.7 * (h - 15) / 8;
+}
 
 function fakePeriods(d) {
   const periods = [];
-  for (let h = 6; h <= 23; h++) {
-    const temp = h <= 15
-      ? d.low + (d.high - d.low) * (h - 6) / 9
-      : d.high - (d.high - d.low) * 0.7 * (h - 15) / 8;
+  for (let h = d.now; h <= 23; h++) {
     const raining = d.rain && h >= d.rain.from && h < d.rain.to;
+    const windy = h >= d.windFrom;
     periods.push({
-      startTime: `${d.date}T${String(h).padStart(2, "0")}:00:00-06:00`,
+      startTime: at(d.date, h),
       isDaytime: h >= 6 && h < 18,
-      temperature: Math.round(temp),
+      temperature: Math.round(tempAt(d, h)),
       temperatureUnit: "F",
       probabilityOfPrecipitation: { value: raining ? d.rain.chance : 0 },
       relativeHumidity: { value: d.humidity },
-      windSpeed: `${d.wind} mph`,
-      shortForecast: raining && !/rain|shower|snow|thunder/i.test(d.sky) ? "Rain" : d.sky,
+      windSpeed: `${windy ? d.wind : 0} mph`,
+      shortForecast: raining ? (d.snow ? "Snow" : /rain|shower|thunder/i.test(d.sky) ? d.sky : "Rain") : d.sky,
     });
   }
   return periods;
+}
+
+function fakeGrid(d) {
+  const values = d.gust == null ? [] : [{ validTime: `${at(d.date, d.windFrom)}/PT${24 - d.windFrom}H`, value: d.gust * 1.609 }];
+  return { properties: { skyCover: { values: [] }, windGust: { uom: "wmoUnit:km_h-1", values } } };
 }
 
 const lines = [];
@@ -67,6 +91,12 @@ class FakeStack {
   addStack() { return new FakeStack(this.depth + 1); }
   addSpacer() {} layoutHorizontally() {} layoutVertically() {}
   topAlignContent() {} centerAlignContent() {} setPadding() {}
+}
+
+// In fake mode, pretend the clock says FAKE_DAY.now (plus 10 minutes).
+if (mode === "fake") {
+  const fakeNow = Date.parse(at(FAKE_DAY.date, FAKE_DAY.now)) + 10 * 60 * 1000;
+  Date.now = () => fakeNow;
 }
 
 const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "digitaldresser-"));
@@ -87,9 +117,10 @@ Object.assign(globalThis, {
     async loadJSON() {
       if (mode === "fake") {
         this.response = { statusCode: 200 };
-        return this.url.includes("/points/")
-          ? { properties: { forecastHourly: "fake", relativeLocation: { properties: { city: "Fake Town", state: "CO" } } } }
-          : { properties: { periods: fakePeriods(FAKE_DAY) } };
+        if (this.url.includes("/points/")) {
+          return { properties: { forecastHourly: "fake-hourly", forecastGridData: "fake-grid", relativeLocation: { properties: { city: "Fake Town", state: "CO" } } } };
+        }
+        return this.url === "fake-grid" ? fakeGrid(FAKE_DAY) : { properties: { periods: fakePeriods(FAKE_DAY) } };
       }
       const res = await fetch(this.url, { headers: this.headers });
       this.response = { statusCode: res.status };
@@ -105,8 +136,8 @@ Object.assign(globalThis, {
   CalendarEvent: {
     async between(start, end) {
       if (fakeGym == null || fakeGym === "error") return [];
-      const at = new Date(start); at.setHours(fakeGym, 0, 0, 0);
-      return at < end ? [{ title: "Workout", isAllDay: false, startDate: at }] : [];
+      const startAt = new Date(Date.parse(at(FAKE_DAY.date, fakeGym)));
+      return startAt >= start && startAt < end ? [{ title: "Workout", isAllDay: false, startDate: startAt }] : [];
     },
   },
   args: { widgetParameter: null },
@@ -114,25 +145,24 @@ Object.assign(globalThis, {
   Script: { setWidget() {}, complete() {} },
 });
 
-// Run the real script, and peek at `day` and `outfit` on the way through.
+// Run the real script, and peek at `today` and `view` on the way through.
 let src = fs.readFileSync(new URL("./DigitalDresser.js", import.meta.url), "utf8");
-src = src.replace("const outfit = chooseOutfit(day);", "const outfit = chooseOutfit(day); globalThis.__day = day; globalThis.__outfit = outfit;");
+const hook = "const view = buildView(";
+if (!src.includes(hook)) throw new Error("testRun.mjs can't find buildView() in DigitalDresser.js");
+src = src.replace(/(const view = buildView\([^;]*\);)/, "$1 globalThis.__today = today; globalThis.__view = view;");
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 await new AsyncFunction(src)();
 
-const day = globalThis.__day, outfit = globalThis.__outfit;
+const today = globalThis.__today, view = globalThis.__view;
 if (process.argv.includes("--json")) {
-  console.log("@@JSON" + JSON.stringify({ day, outfit, lines }));
+  console.log("@@JSON" + JSON.stringify({ today, view, lines }));
   process.exit(0);
 }
-if (day) {
-  const { rows, evening, ...summary } = day;
-  console.log("\n=== day ===");
+if (today) {
+  const { rows, now, ...summary } = today;
+  console.log("\n=== today ===");
   console.log(summary);
-  console.log("hours:", rows.map(r => `${r.hour}:${Math.round(r.feels)}°${r.pop ? "/" + r.pop + "%" : ""}`).join("  "));
-  console.log("evening:", evening.map(r => `${r.hour}:${Math.round(r.feels)}°`).join("  "));
-  console.log("\n=== outfit ===");
-  console.log(outfit);
+  console.log("hours:", rows.map(r => `${r.hour}:${Math.round(r.temp)}°(feels ${Math.round(r.feels)})${r.pop ? "/" + r.pop + "%" : ""}`).join("  "));
 }
 console.log(`\n=== ${size} widget ===`);
 console.log(lines.join("\n"));
