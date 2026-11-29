@@ -9,13 +9,17 @@ import { execFileSync } from "child_process";
 
 const BASE_DAY = { date: "2026-10-22", now: 8, low: 40, high: 60, temps: null, sky: "Sunny", rain: null, snow: false, wind: 0, windFrom: 0, gust: null, humidity: 40 };
 
-function run(dayChanges, { gym = null, size = "medium" } = {}) {
+// events: a list like [{ title: "Lift", calendar: "Gym", start: 7 }], or "error" for no calendar access.
+// gym: shorthand for one event on the Gym calendar at that hour.
+function run(dayChanges, { gym = null, events = [], size = "medium" } = {}) {
+  if (gym === "error") events = "error";
+  else if (gym != null) events = [...events, { title: "Session", calendar: "Gym", start: gym, end: gym + 1 }];
   const out = execFileSync("node", ["testRun.mjs", "fake", size, "--json"], {
     cwd: new URL(".", import.meta.url).pathname,
     env: {
       ...process.env,
       FAKE_DAY_JSON: JSON.stringify({ ...BASE_DAY, ...dayChanges }),
-      FAKE_GYM_JSON: JSON.stringify(gym),
+      FAKE_EVENTS_JSON: JSON.stringify(events),
     },
     encoding: "utf8",
   });
@@ -94,11 +98,11 @@ const tests = [
   }],
   ["Gym at 8am: workout line, no zip-up hint", () => {
     const r = run({ low: 40, high: 65 }, { gym: 8 });
-    return /workout/i.test(text(r)) && !text(r).includes("zip-up");
+    return /workout|gym/i.test(r.view.occasion) && !text(r).includes("zip-up");
   }],
   ["Gym at 1pm isn't a morning workout", () => {
     const r = run({ low: 40, high: 65 }, { gym: 13 });
-    return !/workout/i.test(text(r)) && text(r).includes("zip-up");
+    return r.view.morningWorkout === false && text(r).includes("zip-up");
   }],
   ["no calendar access: widget still works, zip-up hint shows", () => {
     const r = run({ low: 40, high: 65 }, { gym: "error" });
@@ -110,6 +114,10 @@ const tests = [
   ["dry, steady day: 'Steady all day, 58–66°'", () => {
     const r = run({ temps: { 8: 58, 15: 66, 21: 62 } });
     return r.view.headline === "Steady all day, 58–66°";
+  }],
+  ["a dry day that warms 16° isn't called 'steady'", () => {
+    const r = run({ temps: { 8: 44, 15: 60, 21: 58 } });
+    return r.view.headline === "Dry all day, 44–60°";
   }],
   ["steady afternoon says 'the rest of the day'", () => {
     const r = run({ now: 14, temps: { 14: 64, 21: 60 } });
@@ -159,6 +167,88 @@ const tests = [
   ["small widget shows the headline but no second line", () => {
     const r = run({ rain: { from: 14, to: 17, chance: 70 }, wind: 12, windFrom: 11, gust: 30 }, { size: "small" });
     return r.lines.includes("Rain after 2pm") && !r.lines.some(l => l.includes("Windy"));
+  }],
+
+  // ---------- Feature 2: dress for the occasion ----------
+  ["'Gym' calendar event at 7am: workout line, zip-up hidden", () => {
+    const r = run({ now: 6, low: 40, high: 65 }, { gym: 7 });
+    return /^Workout at 7am · /.test(r.view.occasion) && !text(r).includes("zip-up");
+  }],
+  ["Gym calendar events are always workouts, whatever the title", () => {
+    const r = run({ now: 6 }, { events: [{ title: "Wedding cardio", calendar: "Gym", start: 9 }] });
+    return r.view.occasion.startsWith("Workout at 9am");
+  }],
+  ["keywords ignore capitals", () => {
+    const r = run({}, { events: [{ title: "MORNING YOGA", start: 10 }] });
+    return r.view.occasion.startsWith("Workout at 10am");
+  }],
+  ["keywords match whole words only ('brunch', 'update')", () => {
+    const r = run({}, { events: [{ title: "Brunch", start: 11 }, { title: "Update notes", start: 13 }] });
+    return r.view.occasion === null && r.plans.length === 0;
+  }],
+  ["'Presentation' at 2pm + 'Lift' at 7am: presentation shows", () => {
+    const r = run({ now: 6 }, { events: [{ title: "Lift", start: 7 }, { title: "Presentation", start: 14 }] });
+    return /^Presentation at 2pm · dressier day, \d+° then$/.test(r.view.occasion);
+  }],
+  ["...and the morning workout still hides the zip-up hint", () => {
+    const r = run({ now: 6, low: 40, high: 65 }, { events: [{ title: "Lift", start: 7 }, { title: "Presentation", start: 14 }] });
+    return !text(r).includes("zip-up");
+  }],
+  ["only one occasion line, formal beats professional beats going out", () => {
+    const r = run({}, { events: [
+      { title: "Party", start: 19 }, { title: "Interview", start: 10 }, { title: "Graduation ceremony", start: 16 },
+    ] });
+    const occasionLines = r.lines.filter(l => / at \d+(am|pm)| now · /.test(l));
+    return /^(Graduation|Ceremony) at 4pm/.test(r.view.occasion) && occasionLines.length === 1;
+  }],
+  ["two of the same kind: the earliest one", () => {
+    const r = run({}, { events: [{ title: "Concert", start: 20 }, { title: "Dinner", start: 18 }] });
+    return r.view.occasion.startsWith("Going out at 6pm");
+  }],
+  ["raw event titles never appear on the widget", () => {
+    for (const size of ["small", "medium", "large"]) {
+      const r = run({ now: 6 }, { size, events: [
+        { title: "Zorblax presentation", start: 14 }, { title: "Quibb lift", start: 7 }, { title: "Florp party", start: 20 },
+      ] });
+      if (/zorblax|quibb|florp/i.test(text(r))) return false;
+    }
+    return true;
+  }],
+  ["past events are ignored", () => {
+    const r = run({ now: 15 }, { events: [{ title: "Interview", start: 9, end: 10 }] });
+    return r.view.occasion === null;
+  }],
+  ["event in progress: 'At the gym now · 45°'", () => {
+    const r = run({ temps: { 8: 45, 15: 60 } }, { gym: 8 });
+    return r.view.occasion === "At the gym now · 45°";
+  }],
+  ["all-day events are ignored unless formal", () => {
+    const a = run({}, { events: [{ title: "Career fair week", allDay: true }] });
+    const b = run({}, { events: [{ title: "Sister's wedding", allDay: true }] });
+    return a.view.occasion === null && /^Wedding today · /.test(b.view.occasion);
+  }],
+  ["half-hour start times show the minutes", () => {
+    return run({}, { events: [{ title: "Interview", start: 14.5 }] }).view.occasion.startsWith("Interview at 2:30pm");
+  }],
+  ["workout that warms up: '42°, warming to 50° after'", () => {
+    const r = run({ now: 6, temps: { 6: 38, 9: 50, 15: 60 } }, { events: [{ title: "Session", calendar: "Gym", start: 7, end: 9 }] });
+    return r.view.occasion === "Workout at 7am · 42°, warming to 50° after";
+  }],
+  ["going out at 8pm: 'drops to 42°', and the drop isn't repeated", () => {
+    const r = run({ temps: { 8: 55, 15: 58, 20: 42, 21: 40 } }, { events: [{ title: "Dinner", start: 20 }] });
+    return r.view.occasion === "Going out at 8pm · drops to 42°" && !r.lines.some(l => l.startsWith("Drops"));
+  }],
+  ["evening plans set the time of the drop line", () => {
+    const r = run({ temps: { 8: 55, 15: 58, 20: 42, 21: 40 } }, { events: [{ title: "Presentation", start: 14 }, { title: "Dinner", start: 20 }] });
+    return r.view.occasion.startsWith("Presentation") && r.view.headline === "Drops to 42° by 8pm";
+  }],
+  ["no matching events: no occasion line", () => {
+    const r = run({}, { events: [{ title: "Therapy", start: 15 }, { title: "Babysitting", start: 17 }] });
+    return r.view.occasion === null && r.view.headline;
+  }],
+  ["no calendar access: no occasion line, widget still works", () => {
+    const r = run({}, { gym: "error" });
+    return r.view.occasion === null && r.view.headline && r.view.feels;
   }],
 
   // ---------- Times of day ----------

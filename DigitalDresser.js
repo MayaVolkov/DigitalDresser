@@ -53,6 +53,7 @@ const RULES = {
   AFTER_SUNSET_HOURS: 2,    // the drop is measured this long after sunset
   WIND_MPH: 15,             // sustained wind at or above this counts as windy...
   GUST_MPH: 25,             // ...or gusts at or above this
+  STEADY_RANGE_F: 10,       // nothing notable and the temperature moves less than this: "Steady"
 
   // ---------- Messages ----------
   TEXT: {
@@ -72,6 +73,7 @@ const RULES = {
     steadyDay:     "Steady all day, {range}",            // {range} is "58–66°", or "58°" if it doesn't move
     steadyLater:   "Steady the rest of the day, {range}",
     steadyEvening: "Steady tonight, {range}",            // from 5pm on
+    calm:          "Dry all day, {range}",               // nothing notable, but too big a range for "Steady"
     current:       "{temp}° now · {sky}",           // after END_HOUR
 
     // how it feels
@@ -79,7 +81,17 @@ const RULES = {
     steady:        "Feels like {feels}° {rest}",
     range:         "Feels like {low}–{high}°",
     feelsNow:      "Feels like {feels}°",
-    workout:       "Workout this morning · feels like {feels}° at {time}",
+
+    // your schedule ({weather} is one of the three after these)
+    occasion:      "{label} at {time} · {weather}",
+    occasionHint:  "{label} at {time} · {hint}, {weather}",
+    occasionNow:   "{label} now · {weather}",
+    occasionAllDay:"{label} today · {weather}",
+    weatherThen:   "{temp}° then",
+    weatherWarms:  "{temp}°, warming to {later}° after",
+    weatherDrops:  "drops to {temp}°",
+    weatherNow:    "{temp}°",
+
     whenMorning:   "this morning",
     whenLater:     "now",
     restMorning:   "all day",
@@ -88,9 +100,34 @@ const RULES = {
     separator:     " · ",                         // between a fact and its hint
   },
 
-  // ---------- Morning workout (Gym calendar) ----------
-  GYM_CALENDAR: "Gym",      // calendar name on your phone
-  MORNING_BEFORE_HOUR: 12,  // a workout starting before this counts as a morning workout
+  // ---------- Your schedule ----------
+  // Which calendars to read, by the name your iPhone Calendar app shows.
+  // null = all of them. Or a list, e.g. ["you@gmail.com", "Gym", "Classes"]
+  // (a Google account's main calendar is named after its email address)
+  CALENDARS: null,
+  GYM_CALENDAR: "Gym",      // everything on this calendar counts as a workout (read even if not listed above)
+  MORNING_BEFORE_HOUR: 12,  // a workout starting before this hides the zip-up hint
+  EVENING_FROM_HOUR: 17,    // plans starting at or after this are "tonight" (used for the temperature drop)
+
+  // What counts as each kind of plan, highest priority first.
+  // Only ONE line shows: the highest kind, and the earliest event of that kind.
+  // keywords: a word to look for in the event title -> what the widget says instead.
+  //   Matching ignores capitals, and only matches whole words ("run" won't match "brunch").
+  //   The event's real title is never shown.
+  // hint: an optional soft note, or null.
+  OCCASIONS: [
+    { kind: "formal", hint: "dressier day", keywords: {
+        "funeral": "Funeral", "wedding": "Wedding", "ceremony": "Ceremony", "graduation": "Graduation" } },
+    { kind: "professional", hint: "dressier day", keywords: {
+        "presentation": "Presentation", "interview": "Interview", "career fair": "Career fair",
+        "networking": "Networking", "meeting with": "Meeting" } },
+    { kind: "going out", hint: null, keywords: {
+        "dinner": "Going out", "party": "Going out", "date": "Going out", "game": "Going out",
+        "concert": "Going out", "bar": "Going out" } },
+    { kind: "workout", hint: null, nowLabel: "At the gym", keywords: {
+        "gym": "Workout", "lift": "Workout", "workout": "Workout", "pilates": "Workout", "yoga": "Workout",
+        "run": "Workout", "practice": "Workout", "climb": "Workout" } },
+  ],
 
   // ---------- Cloud cover (future work, off for now) ----------
   // true = cloudy daytime hours feel up to OVERCAST_COOLING_F colder,
@@ -321,6 +358,7 @@ function summarizeToday(allRows, { lat, lon } = {}) {
     date: now.date,
     now,
     rows,
+    upcoming,          // every forecast hour from now on, past END_HOUR too (for late plans)
     afterHours: rows.length === 0,
     high: Math.round(max("temp")),
     low: Math.round(min("temp")),
@@ -470,7 +508,9 @@ function isBigDrop(from, to) {
 function steadyText(today) {
   const T = RULES.TEXT;
   const h = today.now.hour;
-  return fill(h < 12 ? T.steadyDay : h < 17 ? T.steadyLater : T.steadyEvening, { range: rangeText(today.low, today.high) });
+  const range = rangeText(today.low, today.high);
+  if (today.high - today.low >= RULES.STEADY_RANGE_F) return fill(T.calm, { range });
+  return fill(h < 12 ? T.steadyDay : h < 17 ? T.steadyLater : T.steadyEvening, { range });
 }
 
 // "58–66°", or "58°" when both ends are the same
@@ -529,39 +569,139 @@ function feelsLine(today, opts) {
 //   second     the next most important change, or null
 //   feels      how it feels + a soft hint
 
-function buildView(today, { morningWorkout = false } = {}) {
+function buildView(today, plans = []) {
   const T = RULES.TEXT;
-  const changes = dayChanges(today);
+  const nowMs = Date.now();
+  const offset = today.now.utcOffsetMin;
+  const upcoming = plans.filter(p => p.endMs > nowMs);   // ignore plans that are over
+
+  const morningWorkout = upcoming.some(p => p.kind === "workout" && !p.allDay && localHour(p.startMs, offset) < RULES.MORNING_BEFORE_HOUR);
+  const evening = upcoming.find(p => !p.allDay && localHour(p.startMs, offset) >= RULES.EVENING_FROM_HOUR);
+  let changes = dayChanges(today, { eveningEventMs: evening ? evening.startMs : null });
+
+  let occasion = null;
+  const pick = pickOccasion(upcoming);
+  if (pick) {
+    const o = occasionText(pick, today, nowMs);
+    occasion = o.text;
+    // "Going out at 8pm · drops to 42°" already says it, so don't repeat the drop.
+    if (o.drops && pick === evening) changes = changes.filter(c => c.kind !== "drop");
+  }
+
   let headline;
   if (today.afterHours) headline = fill(T.current, { temp: Math.round(today.now.temp), sky: today.now.sky });
   else if (changes.length) headline = changes[0].text;
   else headline = steadyText(today);
 
-  let occasion = null;
-  const nineAM = today.rows.find(r => r.hour === 9);
-  if (morningWorkout && nineAM) occasion = fill(T.workout, { feels: Math.round(nineAM.feels), time: "9am" });
-
-  return { headline, occasion, second: changes[1] ? changes[1].text : null, feels: feelsLine(today, { morningWorkout }), changes };
+  return { headline, occasion, second: changes[1] ? changes[1].text : null, feels: feelsLine(today, { morningWorkout }), changes, morningWorkout };
 }
 
-// ---------- Calendar ----------
+// ---------- Your schedule ----------
+//
+// Reads today's events and turns the ones that match OCCASIONS into plans:
+//   { kind: "professional", label: "Presentation", startMs, endMs, allDay, hint, nowLabel }
+// Event titles are only used for keyword matching here. They're never shown or saved.
+// If the calendar can't be read, there are no plans and the widget carries on.
 
-// Is there a Gym event starting before MORNING_BEFORE_HOUR today?
-// If the calendar can't be read, the answer is no and the widget carries on.
-async function checkMorningWorkout(today) {
+async function readSchedule(today) {
+  const offset = today.now.utcOffsetMin;
+  const dayStart = Date.parse(`${today.date}T00:00:00Z`) - offset * 60 * 1000;   // midnight, forecast time zone
   try {
-    const gym = await Calendar.forEventsByTitle(RULES.GYM_CALENDAR);
-    const start = new Date(`${today.date}T00:00:00`);   // local midnight, not UTC
-    const cutoff = new Date(`${today.date}T00:00:00`);
-    cutoff.setHours(RULES.MORNING_BEFORE_HOUR, 0, 0, 0);
-    const events = await CalendarEvent.between(start, cutoff, [gym]);
-    const morning = events.filter(e => !e.isAllDay && e.startDate >= start && e.startDate < cutoff);
-    console.log(`Gym calendar: ${morning.length} morning event(s) on ${today.date}`);
-    return morning.length > 0;
+    const all = await Calendar.forEvents();
+    const wanted = all.filter(c => !RULES.CALENDARS || RULES.CALENDARS.includes(c.title) || c.title === RULES.GYM_CALENDAR);
+    if (config.runsInApp) logCalendars(all, wanted);
+    if (!wanted.length) return [];
+    const events = await CalendarEvent.between(new Date(dayStart), new Date(dayStart + 24 * 3600 * 1000), wanted);
+    const plans = events.map(categorize).filter(Boolean).sort((a, b) => a.startMs - b.startMs);
+    console.log(`Calendar: ${events.length} event(s) today, ${plans.length} matched a kind of plan`);
+    return plans;
   } catch (e) {
-    console.log(`Gym calendar unavailable (${e.message})`);
-    return false;
+    console.log(`Calendar unavailable (${e.message}); carrying on without it`);
+    return [];
   }
+}
+
+// When you run the script in the Scriptable app, list which calendars it can see.
+function logCalendars(all, wanted) {
+  console.log(`Calendars on this phone: ${all.map(c => c.title).join(", ") || "(none)"}`);
+  console.log(`Reading: ${wanted.map(c => c.title).join(", ") || "(none)"}`);
+  if (!all.some(c => c.title === RULES.GYM_CALENDAR)) {
+    console.log(`No calendar named "${RULES.GYM_CALENDAR}" found. Workouts will still match by keyword.`);
+  }
+}
+
+function categorize(event) {
+  const title = event.title || "";
+  const onGym = event.calendar && event.calendar.title === RULES.GYM_CALENDAR;
+  for (const occ of RULES.OCCASIONS) {
+    let label = null;
+    if (onGym) {
+      if (occ.kind !== "workout") continue;            // Gym calendar = always a workout
+      label = Object.values(occ.keywords)[0] || "Workout";
+    } else {
+      const word = Object.keys(occ.keywords).find(k => hasWord(title, k));
+      if (!word) continue;
+      label = occ.keywords[word];
+    }
+    if (event.isAllDay && occ.kind !== "formal") return null;  // all-day events only count if formal
+    return {
+      kind: occ.kind, label, hint: occ.hint, nowLabel: occ.nowLabel || label,
+      startMs: event.startDate.getTime(), endMs: event.endDate.getTime(), allDay: !!event.isAllDay,
+    };
+  }
+  return null;
+}
+
+// Whole-word, ignoring capitals: hasWord("Morning Run club", "run") is true, hasWord("Brunch", "run") is false.
+function hasWord(text, word) {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i").test(text);
+}
+
+// The highest-priority kind of plan, and the earliest one of that kind.
+function pickOccasion(plans) {
+  const rank = p => RULES.OCCASIONS.findIndex(o => o.kind === p.kind);
+  return plans.slice().sort((a, b) => rank(a) - rank(b) || a.startMs - b.startMs)[0] || null;
+}
+
+function localHour(ms, utcOffsetMin) {
+  return new Date(ms + utcOffsetMin * 60 * 1000).getUTCHours();
+}
+
+// The forecast hour covering a moment (the current hour if it's in the past).
+function weatherAt(today, ms) {
+  const hours = today.upcoming.length ? today.upcoming : [today.now];
+  return hours.slice().reverse().find(r => r.ms <= ms) || hours[0];
+}
+
+// "Presentation at 2pm · dressier day, 61° then", "At the gym now · 45°", ...
+// Returns { text, drops } where drops says whether it mentions a temperature drop.
+function occasionText(plan, today, nowMs) {
+  const T = RULES.TEXT;
+  const offset = today.now.utcOffsetMin;
+  if (plan.allDay) {
+    return { text: fill(T.occasionAllDay, { label: plan.label, weather: rangeText(today.low, today.high) }), drops: false };
+  }
+  if (plan.startMs <= nowMs) {
+    const weather = fill(T.weatherNow, { temp: Math.round(today.now.temp) });
+    return { text: fill(T.occasionNow, { label: plan.nowLabel, weather }), drops: false };
+  }
+
+  const then = weatherAt(today, plan.startMs);
+  const temp = Math.round(then.temp);
+  const before = today.upcoming.filter(r => r.ms <= plan.startMs);
+  const warmestBefore = Math.max(...before.map(r => r.temp));
+  let weather, drops = false;
+  if (plan.kind === "workout" && weatherAt(today, plan.endMs).temp - then.temp >= RULES.WARMING_F) {
+    weather = fill(T.weatherWarms, { temp, later: Math.round(weatherAt(today, plan.endMs).temp) });
+  } else if (isBigDrop(warmestBefore, then.temp)) {
+    weather = fill(T.weatherDrops, { temp });
+    drops = true;
+  } else {
+    weather = fill(T.weatherThen, { temp });
+  }
+  const values = { label: plan.label, time: clockText(plan.startMs, offset), hint: plan.hint, weather };
+  return { text: fill(plan.hint ? T.occasionHint : T.occasion, values), drops };
 }
 
 // ---------- Drawing the widget ----------
@@ -727,8 +867,8 @@ let widget;
 try {
   const forecast = await loadForecast();
   const today = summarizeToday(toRows(forecast.periods, forecast.grid), forecast);
-  const morningWorkout = await checkMorningWorkout(today);
-  const view = buildView(today, { morningWorkout });
+  const plans = await readSchedule(today);
+  const view = buildView(today, plans);
   widget = buildWidget(forecast, today, view, config.widgetFamily || "medium");
 } catch (err) {
   console.error(err.message);

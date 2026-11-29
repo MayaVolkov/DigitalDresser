@@ -31,13 +31,16 @@ const FAKE_DAY = {
   humidity: 40,
 };
 
-// Pretend Gym calendar: a start hour (e.g. 8 for an 8am workout), null for
-// no workout that day, or "error" to pretend the calendar can't be read.
-const FAKE_GYM = null;
+// Pretend calendar for that day. Hours can have halves (14.5 = 2:30pm).
+// Use "error" instead of a list to pretend the calendar can't be read.
+const FAKE_EVENTS = [
+  { title: "Lift", calendar: "Gym", start: 7, end: 8 },
+  { title: "Class presentation", calendar: "Classes", start: 14, end: 15 },
+];
 
 // tests.mjs passes its own scenario in through these.
 if (process.env.FAKE_DAY_JSON) Object.assign(FAKE_DAY, JSON.parse(process.env.FAKE_DAY_JSON));
-const fakeGym = process.env.FAKE_GYM_JSON ? JSON.parse(process.env.FAKE_GYM_JSON) : FAKE_GYM;
+const fakeEvents = process.env.FAKE_EVENTS_JSON ? JSON.parse(process.env.FAKE_EVENTS_JSON) : FAKE_EVENTS;
 
 // ---------- Test plumbing (no need to edit) ----------
 
@@ -130,20 +133,29 @@ Object.assign(globalThis, {
     }
   },
   Calendar: {
-    async forEventsByTitle(title) {
-      if (fakeGym === "error") throw new Error("no calendar access");
-      return { title };
+    async forEvents() {
+      if (fakeEvents === "error") throw new Error("no calendar access");
+      const names = ["Personal", "Gym", ...fakeEvents.map(e => e.calendar || "Personal")];
+      return [...new Set(names)].map(title => ({ title }));
     },
   },
   CalendarEvent: {
-    async between(start, end) {
-      if (fakeGym == null || fakeGym === "error") return [];
-      const startAt = new Date(Date.parse(at(FAKE_DAY.date, fakeGym)));
-      return startAt >= start && startAt < end ? [{ title: "Workout", isAllDay: false, startDate: startAt }] : [];
+    async between(start, end, calendars) {
+      const reading = new Set(calendars.map(c => c.title));
+      const hourMs = h => Date.parse(at(FAKE_DAY.date, 0)) + h * 3600 * 1000;
+      return fakeEvents
+        .map(e => ({
+          title: e.title,
+          calendar: { title: e.calendar || "Personal" },
+          isAllDay: !!e.allDay,
+          startDate: new Date(hourMs(e.allDay ? 0 : e.start)),
+          endDate: new Date(hourMs(e.allDay ? 24 : (e.end != null ? e.end : e.start + 1))),
+        }))
+        .filter(e => reading.has(e.calendar.title) && e.startDate < end && e.endDate > start);
     },
   },
   args: { widgetParameter: null },
-  config: { runsInWidget: true, widgetFamily: size },
+  config: { runsInWidget: true, runsInApp: false, widgetFamily: size },
   Script: { setWidget() {}, complete() {} },
 });
 
@@ -151,13 +163,13 @@ Object.assign(globalThis, {
 let src = fs.readFileSync(new URL("./DigitalDresser.js", import.meta.url), "utf8");
 const hook = "const view = buildView(";
 if (!src.includes(hook)) throw new Error("testRun.mjs can't find buildView() in DigitalDresser.js");
-src = src.replace(/(const view = buildView\([^;]*\);)/, "$1 globalThis.__today = today; globalThis.__view = view;");
+src = src.replace(/(const view = buildView\([^;]*\);)/, "$1 globalThis.__today = today; globalThis.__view = view; globalThis.__plans = plans;");
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 await new AsyncFunction(src)();
 
 const today = globalThis.__today, view = globalThis.__view;
 if (process.argv.includes("--json")) {
-  console.log("@@JSON" + JSON.stringify({ today, view, lines }));
+  console.log("@@JSON" + JSON.stringify({ today, view, plans: globalThis.__plans, lines }));
   process.exit(0);
 }
 if (today) {
